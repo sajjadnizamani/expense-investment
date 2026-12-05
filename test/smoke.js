@@ -9,7 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert/strict');
 const { getPool, runSchema } = require('../src/db');
-const { createApp } = require('../src/app');
+const { createApp } = require('../src/appFactory');
 
 let passed = 0;
 let skipped = 0;

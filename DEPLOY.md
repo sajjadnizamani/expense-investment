@@ -105,8 +105,20 @@ container). No code change is needed beyond what is already in the repo.
 
 1. Go to **vercel.com** → sign up with GitHub (no card). Import the
    `expense-investment` repo.
-2. Vercel auto-detects Node.js. Leave the defaults (Framework Preset:
-   Other, Build Command: none needed, Output Directory: none needed).
+2. Vercel auto-detects Node.js. **Framework Preset MUST be `Other` —
+   never `Express`.** With the Express preset, Vercel's zero-config
+   detection looks for a file named `app.js`, `index.js` or `server.js`
+   (at the root or under `src/`) that imports Express and builds it as
+   a second, root (`/index`) serverless function — which then claims
+   `/` and crashes, because the file it finds does not default-export
+   a server. (This happened on 6 Dec 2026: the old `src/app.js`
+   factory was picked and every request to `/` returned 500
+   `Invalid export found in module "/var/task/src/app.js"` while
+   `/api/*` worked fine. The factory is therefore named
+   `src/appFactory.js`, not `src/app.js`, so no file matches that
+   detection pattern. If the preset is already `Express`, change it
+   in Settings → General → Framework Preset → `Other` and redeploy.)
+   Build Command: none needed, Output Directory: none needed.
 3. **Environment variables** (before deploying):
    - `DATABASE_URL` = the Supabase **session-pooler** string from
      Step 1.5 (port 5432 — the direct string is IPv6-only and Vercel

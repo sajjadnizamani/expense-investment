@@ -17,7 +17,7 @@ const path = require('path');
 })();
 
 const { getPool, runSchema } = require('./src/db');
-const { createApp } = require('./src/app');
+const { createApp } = require('./src/appFactory');
 
 async function main() {
   const pool = getPool();
