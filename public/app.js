@@ -10,7 +10,6 @@
     account: null,
     me: null,
     xp: null,
-    gold: null,
     wheelPick: null,
   };
 
@@ -22,6 +21,15 @@
     if (ok === false) el.classList.remove('green');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setTimeout(() => { el.style.display = 'none'; }, 6000);
+  }
+  // Status badge (verified-badge style: small circle + tick, shown right
+  // next to the profile name). Verified = grey outline, no fill; Active =
+  // green fill, white tick; Withdraw = blue fill, white tick.
+  function statusBadge(tag) {
+    if (!tag) return '';
+    const label = { verified: 'Verified', active: 'Active', withdraw: 'Withdraw' }[tag] || tag;
+    return '<span class="vbadge ' + tag + '" title="' + label + '" aria-label="' + label + '" role="img">' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M8 12.5l2.5 2.5L16 9.5"></path></svg></span>';
   }
   function errText(e, fallback) {
     if (e && e.error) {
@@ -46,13 +54,11 @@
         insufficient_atm: 'Not enough XP in ATM.',
         insufficient_cash: 'Not enough XP in Cash.',
         insufficient_xp: 'Not enough XP in total.',
-        insufficient_gold: 'Not enough gold held.',
         insufficient_for_fee: 'Not enough XP — the one-time 15 XP fee also applies.',
         recipient_not_found: 'No account with that referral code or email.',
         recipient_not_active: 'The receiver account is not active.',
         cannot_send_self: 'You cannot send XP to yourself.',
         price_unavailable: 'Live price is unavailable right now. Try again in a minute.',
-        gold_unavailable: 'Live gold price is unavailable right now.',
         owner_pin_not_set: 'Owner PIN is not set yet. Set it in the hosting environment first (see DEPLOY.md).',
         otp_wrong: 'Wrong code.',
         otp_expired: 'That code has expired.',
@@ -60,11 +66,16 @@
         rate_limited: 'Too many requests — wait a minute.',
         withdraw_locked: 'Withdrawals are locked for 24 hours after a PIN change.',
         payout_account_not_found: 'That saved payout account was not found.',
-        payout_account_required: 'Pick a saved payout account or enter an account number.',
+        payout_account_required: 'Pick a saved wallet address or enter one.',
+        wallet_address_invalid: 'Enter a valid wallet address.',
         no_pending_withdrawal: 'No withdrawal is waiting for a code.',
         method_invalid: 'Pick a valid payout method.',
         pin_unchanged: 'The new PIN must be different from the current PIN.',
         pin_invalid: 'PIN must be 4–8 digits.',
+        game_finished: 'This game is already finished — start a new one.',
+        game_not_found: 'Game not found.',
+        guess_invalid: 'Enter 4 digits (0–9).',
+        game_required: 'Start a game first.',
       };
       return map[e.error] || e.error;
     }
@@ -95,7 +106,9 @@
     document.querySelectorAll('#navTabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
     if (view === 'account') loadMe();
     if (view === 'wallet') loadMe();
-    if (view === 'trading') loadGold();
+    if (view === 'trading') loadTerminal();
+    else stopPosPoll();
+    if (view === 'codebreaker') loadCbGames();
     if (view === 'referral') loadMe();
     if (view === 'withdraw') loadWithdrawals();
     window.scrollTo({ top: 0 });
@@ -105,7 +118,7 @@
     b.addEventListener('click', () => show(b.dataset.view));
   });
 
-  // ---------- prices ----------
+  // ---------- prices (XP only — the asset is XP) ----------
   async function loadPrices() {
     try {
       const xp = await api('/api/token-price');
@@ -113,19 +126,9 @@
       $('xpPriceText').textContent = xp.xpPkr ? ('1 XP = ' + fmt(xp.xpPkr) + ' PKR') : 'XP price unavailable';
       $('xpPill').classList.toggle('stale', !!xp.stale);
       $('homeXpPrice').textContent = xp.xpPkr ? fmt(xp.xpPkr) + ' PKR' : '—';
+      $('homeXpUsd').textContent = (xp.xpPkr && xp.usdPkr) ? ('$' + fmt(xp.xpPkr / xp.usdPkr)) : '—';
       $('priceNote').textContent = xp.stale ? 'Showing the last saved price (live source unreachable).' : '';
-    } catch (e) { /* keep placeholders */ }
-    try {
-      const g = await api('/api/gold-market');
-      state.gold = g;
-      $('homeGold').textContent = g.usdPerOz ? ('$' + fmt(g.usdPerOz)) : '—';
-      $('homeGoldXp').textContent = g.xpPerGram ? fmt(g.xpPerGram) + ' XP' : '—';
-      $('tGold').textContent = g.usdPerOz ? ('$' + fmt(g.usdPerOz)) : '—';
-      $('tXpGram').textContent = g.xpPerGram ? fmt(g.xpPerGram) + ' XP' : '—';
-      if (g.candles && g.candles.length) drawChart(g.candles);
-      $('tNote').textContent = g.historyGrowing
-        ? 'Candles are built from live spot prices sampled by this server; history is still growing.'
-        : 'Live candles from prices sampled by this server.' + (g.stale ? ' (showing last saved values)' : '');
+      updateTradePrices();
     } catch (e) { /* keep placeholders */ }
     renderTicker();
   }
@@ -134,40 +137,170 @@
   function renderTicker() {
     const track = $('tickerTrack');
     if (!track) return;
-    let items = '<span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
-    if (state.xp && state.xp.xpPkr) items = '<span>XP LIVE <b>Rs ' + fmt(state.xp.xpPkr) + '</b></span>' + items;
-    if (state.gold && state.gold.usdPerOz) items += '<span>GOLD <b class="g">$' + fmt(state.gold.usdPerOz) + '</b> / OZ</span>';
-    if (state.gold && state.gold.xpPerGram) items += '<span>GOLD <b>' + fmt(state.gold.xpPerGram) + ' XP / G</b></span>';
+    // Price is always the live number only — the pricing formula never
+    // appears anywhere on the site (owner rule, 2026-12-06).
+    let items = '<span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
+    if (state.xp && state.xp.xpPkr) items = '<span>1 XP = <b>Rs ' + fmt(state.xp.xpPkr) + '</b></span>' + items;
+    if (state.xp && state.xp.xpPkr && state.xp.usdPkr) items += '<span>1 XP <b class="g">$' + fmt(state.xp.xpPkr / state.xp.usdPkr) + '</b></span>';
     track.innerHTML = items + items;
   }
 
-  function drawChart(candles) {
-    const cv = $('goldChart');
+  // ---------- XP candlestick chart (terminal) ----------
+  function chartScale(cv, candles, current) {
+    let lo = Infinity, hi = -Infinity;
+    candles.forEach((c) => { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
+    if (current) { lo = Math.min(lo, current); hi = Math.max(hi, current); }
+    if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
+    const pad = (hi - lo) * 0.12 || 1;
+    return { lo: lo - pad, hi: hi + pad, W: cv.width, H: cv.height };
+  }
+  function drawXpChart(candles, current) {
+    const cv = $('xpChart');
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    const { lo, hi, W, H } = chartScale(cv, candles || [], current);
+    ctx.clearRect(0, 0, W, H);
+    const plotW = W - 58, plotH = H - 26;
+    const y = (v) => 6 + (1 - (v - lo) / (hi - lo)) * (plotH - 12);
+    // Price gridlines + labels.
+    ctx.font = '11px sans-serif';
+    for (let i = 0; i <= 4; i++) {
+      const v = lo + ((hi - lo) * i) / 4;
+      const yy = y(v);
+      ctx.strokeStyle = '#e3e8ef';
+      ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
+      ctx.fillStyle = '#5a6b7c';
+      ctx.fillText(fmt(v), plotW + 6, yy + 4);
+    }
+    if (!candles || candles.length < 2) {
+      ctx.fillStyle = '#5a6b7c';
+      ctx.font = '13px sans-serif';
+      ctx.fillText('Collecting live XP prices — candles appear as history grows.', 12, H / 2);
+      if (current) {
+        ctx.strokeStyle = '#0b5fff';
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#0b5fff';
+        ctx.fillText('Now ' + fmt(current), plotW + 6, y(current) + 4);
+      }
+      return;
+    }
+    const bw = plotW / candles.length;
+    if (state.chartMode === 'line') {
+      ctx.strokeStyle = '#0b5fff';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      candles.forEach((c, i) => {
+        const x = i * bw + bw / 2;
+        if (i === 0) ctx.moveTo(x, y(c.c)); else ctx.lineTo(x, y(c.c));
+      });
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    } else {
+      candles.forEach((c, i) => {
+        const x = i * bw + bw / 2;
+        const up = c.c >= c.o;
+        ctx.strokeStyle = up ? '#00a862' : '#e63946';
+        ctx.fillStyle = up ? '#00a862' : '#e63946';
+        ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
+        const top = y(Math.max(c.o, c.c)), hgt = Math.max(2, Math.abs(y(c.o) - y(c.c)));
+        ctx.fillRect(x - Math.max(2, bw * 0.28), top, Math.max(4, bw * 0.56), hgt);
+      });
+    }
+    // Moving-average overlay (5 candles) + time axis.
+    if (state.showMA && candles.length >= 5) {
+      ctx.strokeStyle = '#f2a900';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let i = 4; i < candles.length; i++) {
+        let s = 0;
+        for (let j = i - 4; j <= i; j++) s += candles[j].c;
+        const x = i * bw + bw / 2, yy = y(s / 5);
+        if (i === 4) ctx.moveTo(x, yy); else ctx.lineTo(x, yy);
+      }
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+    ctx.fillStyle = '#5a6b7c';
+    ctx.font = '11px sans-serif';
+    const first = new Date(candles[0].t), last = new Date(candles[candles.length - 1].t);
+    const tf = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    ctx.fillText(tf(first), 4, H - 6);
+    ctx.fillText(tf(last), plotW - 40, H - 6);
+    // Current-price line.
+    if (current) {
+      ctx.strokeStyle = '#0b5fff';
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#0b5fff';
+      ctx.fillText(fmt(current), plotW + 6, y(current) + 4);
+    }
+  }
+
+  // ---------- hero chart (landing): live XP candles + rising green arrow ----------
+  // Only real sampled candles are drawn; with no history yet it shows the
+  // live price line and the rising arrow — never fabricated candles.
+  let heroTick = 0;
+  function drawHeroChart(candles) {
+    const cv = $('heroChart');
     if (!cv) return;
     const ctx = cv.getContext('2d');
     const W = cv.width, H = cv.height;
     ctx.clearRect(0, 0, W, H);
-    if (candles.length < 2) {
-      ctx.fillStyle = '#9fd8ef';
-      ctx.font = '14px sans-serif';
-      ctx.fillText('Collecting live prices — candles appear as history grows.', 12, H / 2);
-      return;
+    const price = state.xp && state.xp.xpPkr;
+    const list = (candles || []).slice(-24);
+    if (list.length >= 2) {
+      const { lo, hi } = chartScale(cv, list, price);
+      const y = (v) => H - 30 - ((v - lo) / (hi - lo)) * (H - 60);
+      const bw = W / list.length;
+      list.forEach((c, i) => {
+        const x = i * bw + bw / 2;
+        const up = c.c >= c.o;
+        ctx.strokeStyle = up ? '#00c853' : '#ff5252';
+        ctx.fillStyle = up ? '#00c853' : '#ff5252';
+        ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
+        const top = y(Math.max(c.o, c.c)), hgt = Math.max(2, Math.abs(y(c.o) - y(c.c)));
+        ctx.fillRect(x - Math.max(2, bw * 0.26), top, Math.max(4, bw * 0.52), hgt);
+      });
+    } else if (price) {
+      ctx.strokeStyle = '#00c853';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, H - 40);
+      ctx.lineTo(W, H - 40);
+      ctx.stroke();
+      ctx.lineWidth = 1;
+      ctx.fillStyle = '#5a6b7c';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('Live XP price: ' + fmt(price) + ' PKR', 10, 18);
     }
-    let lo = Infinity, hi = -Infinity;
-    candles.forEach((c) => { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
-    const pad = (hi - lo) * 0.1 || 1;
-    lo -= pad; hi += pad;
-    const bw = W / candles.length;
-    candles.forEach((c, i) => {
-      const x = i * bw + bw / 2;
-      const y = (v) => H - ((v - lo) / (hi - lo)) * (H - 16) - 8;
-      const up = c.c >= c.o;
-      ctx.strokeStyle = up ? '#00a862' : '#e63946';
-      ctx.fillStyle = up ? '#00a862' : '#e63946';
-      ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
-      const top = y(Math.max(c.o, c.c)), hgt = Math.max(2, Math.abs(y(c.o) - y(c.c)));
-      ctx.fillRect(x - Math.max(2, bw * 0.28), top, Math.max(4, bw * 0.56), hgt);
-    });
+    // Rising green arrow, gently bobbing (lightweight animation).
+    const bob = Math.sin(heroTick * 0.6) * 4;
+    const ax = W - 70, ay = 46 + bob;
+    ctx.strokeStyle = '#00c853';
+    ctx.fillStyle = '#00c853';
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(ax - 26, ay + 22);
+    ctx.lineTo(ax, ay - 6);
+    ctx.lineTo(ax + 26, ay - 22);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(ax + 26, ay - 22);
+    ctx.lineTo(ax + 12, ay - 20);
+    ctx.lineTo(ax + 24, ay - 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.lineWidth = 1;
+  }
+  function startHeroAnim() {
+    setInterval(() => {
+      heroTick += 1;
+      if (state.heroCandles !== undefined) drawHeroChart(state.heroCandles);
+    }, 1200);
   }
 
   // ---------- auth ----------
@@ -184,10 +317,11 @@
     state.account = null;
     state.token = null;
     localStorage.removeItem('xp_token');
-    $('loginBox').style.display = 'block';
-    $('registerBox').style.display = 'none';
+    // Landing is register-first: the registration form shows up front.
+    $('loginBox').style.display = 'none';
+    $('registerBox').style.display = 'block';
     $('accountChip').style.display = 'none';
-    $('authTitle').textContent = 'Login';
+    $('authTitle').textContent = 'Register';
   }
 
   $('showRegister').addEventListener('click', (e) => {
@@ -199,6 +333,24 @@
     e.preventDefault();
     $('registerBox').style.display = 'none';
     $('loginBox').style.display = 'block';
+  });
+
+  // ---------- share (the site + your referral link) ----------
+  $('copyLinkBtn').addEventListener('click', async () => {
+    const ref = state.account ? state.account.referralCode : 'EXP-6CV2E3';
+    const link = location.origin + '/?ref=' + ref;
+    try {
+      await navigator.clipboard.writeText(link);
+      msg('Referral link copied: ' + link);
+    } catch (e) {
+      // Clipboard API unavailable — fall back to a prompt the user can copy from.
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); msg('Referral link copied: ' + link); } catch (e2) { msg('Copy this link: ' + link, false); }
+      document.body.removeChild(ta);
+    }
   });
   $('logoutBtn').addEventListener('click', () => { setLoggedOut(); msg('Logged out.'); });
 
@@ -234,7 +386,7 @@
   async function loadMe() {
     if (!state.token) {
       $('homeAtm').textContent = '—'; $('homeCash').textContent = '—';
-      $('homeGoldHeld').textContent = '—'; $('homeStatus').textContent = '—';
+      $('homeStatus').textContent = '—';
       return;
     }
     try {
@@ -243,13 +395,13 @@
       state.account = d.account;
       $('homeAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('homeCash').textContent = fmt(d.account.cashXp) + ' XP';
-      $('homeGoldHeld').textContent = fmt(d.account.goldGrams) + ' g';
       $('homeStatus').textContent = d.account.status + (d.account.verified ? ' • Verified' : ' • Not verified');
       $('homeRemaining').textContent = d.remainingPkr !== null ? fmt(d.remainingPkr) + ' PKR' : '—';
+      $('shareRefLine').textContent = 'Your referral code: ' + d.account.referralCode + ' — share it to earn 10 XP per verified referral.';
       $('wAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('wCash').textContent = fmt(d.account.cashXp) + ' XP';
       $('wRemaining').textContent = d.remainingPkr !== null ? fmt(d.remainingPkr) + ' PKR' : '—';
-      $('tHeld').textContent = fmt(d.account.goldGrams) + ' g';
+      $('tAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('myRefCode').textContent = d.account.referralCode;
       $('refCount').textContent = d.verifiedReferrals + ' verified';
       $('refMilestone').textContent = d.milestoneProgress;
@@ -263,12 +415,13 @@
           : 'Free when Cash holds 30 XP or you have 3 verified referrals — otherwise a one-time 15 XP fee applies.';
       const info = $('accountInfo');
       info.innerHTML =
-        '<div class="kv"><span>Name</span><b>' + esc(d.account.name) + '</b></div>' +
+        '<div class="kv"><span>Name</span><b>' + esc(d.account.name) + ' ' + statusBadge(d.statusTag) + '</b></div>' +
         '<div class="kv"><span>Email</span><b>' + esc(d.account.email) + '</b></div>' +
         '<div class="kv"><span>Referral code</span><b>' + esc(d.account.referralCode) + '</b></div>' +
         '<div class="kv"><span>Status</span><b>' + esc(d.account.status) + '</b></div>' +
         '<div class="kv"><span>Verified</span><b>' + (d.account.verified ? 'Yes' : 'No') + '</b></div>' +
-        '<div class="kv"><span>ATM → Cash fee</span><b>' + (d.account.feeUnlocked ? 'Unlocked' : 'Not paid yet') + '</b></div>';
+        '<div class="kv"><span>ATM → Cash fee</span><b>' + (d.account.feeUnlocked ? 'Unlocked' : 'Not paid yet') + '</b></div>' +
+        (d.account.goldGrams > 0 ? '<div class="kv"><span>Gold held (old)</span><b>' + fmt(d.account.goldGrams) + ' g — converts to XP once a gold price is saved</b></div>' : '');
       $('verifyInline').style.display = d.account.verified ? 'none' : 'block';
       if (!d.account.verified) $('vEmail').value = d.account.email;
       const led = await api('/api/ledger');
@@ -369,20 +522,132 @@
     } catch (e) { msg(errText(e), false); }
   });
 
-  // ---------- trading ----------
-  async function loadGold() { await loadPrices(); }
-  $('buyGoldBtn').addEventListener('click', async () => {
+  // ---------- Trade XP terminal (XP-only: LONG/SHORT, leverage, TP/SL) ----------
+  state.tradeDir = 'long';
+  state.tradeLev = 10;
+  state.tradeMm = 'isolated';
+  state.tradeTf = '1h';
+  state.chartMode = 'candle';
+  state.showMA = false;
+  state.heroCandles = null;
+  state.xpCandles = null;
+  let posPoll = null;
+  function stopPosPoll() { if (posPoll) { clearInterval(posPoll); posPoll = null; } }
+
+  function updateTradePrices() {
+    const xp = state.xp;
+    if (!xp) return;
+    $('tXpPrice').textContent = xp.xpPkr ? fmt(xp.xpPkr) + ' PKR' : '—';
+    $('tXpUsd').textContent = (xp.xpPkr && xp.usdPkr) ? ('$' + fmt(xp.xpPkr / xp.usdPkr)) : '—';
+    if (state.me) $('tAtm').textContent = fmt(state.me.account.atmXp) + ' XP';
+    updatePosPreview();
+  }
+  function updatePosPreview() {
+    const xp = state.xp;
+    const margin = parseFloat($('posMargin').value);
+    if (!xp || !xp.xpPkr || !margin || margin <= 0) { $('posPreview').textContent = 'Notional: —'; return; }
+    const notional = margin * xp.xpPkr * state.tradeLev;
+    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' PKR (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmt(xp.xpPkr) + ' PKR)';
+    $('posOpenBtn').textContent = 'Open ' + state.tradeDir.toUpperCase() + ' ' + state.tradeLev + 'x';
+  }
+  async function loadXpCandles() {
     try {
-      const d = await api('/api/buy-gold', { method: 'POST', body: { grams: $('buyGrams').value } });
-      msg('Bought ' + fmt($('buyGrams').value) + ' g gold for ' + fmt(d.cost) + ' XP.');
-      loadMe(); loadGold();
-    } catch (e) { msg(errText(e), false); }
-  });
-  $('sellGoldBtn').addEventListener('click', async () => {
+      const d = await api('/api/xp-candles?timeframe=' + state.tradeTf);
+      state.xpCandles = d.candles || [];
+      state.heroCandles = state.xpCandles;
+      drawXpChart(state.xpCandles, d.currentPricePkr);
+      drawHeroChart(state.xpCandles);
+      $('tNote').textContent = (d.candles && d.candles.length < 2)
+        ? 'Candles are built from the XP price sampled by this server; history is still growing.'
+        : 'Live XP candles from prices sampled by this server.' + (d.stale ? ' (showing last saved values)' : '');
+    } catch (e) { /* keep placeholders */ }
+  }
+  function loadTerminal() {
+    loadPrices();
+    loadXpCandles();
+    loadPositions();
+    stopPosPoll();
+    posPoll = setInterval(() => { loadXpCandles(); loadPositions(); }, 30000);
+  }
+  async function loadPositions() {
+    if (!state.token) return;
     try {
-      const d = await api('/api/sell-gold', { method: 'POST', body: { grams: $('sellGrams').value } });
-      msg('Sold ' + fmt($('sellGrams').value) + ' g gold for ' + fmt(d.proceeds) + ' XP.');
-      loadMe(); loadGold();
+      const d = await api('/api/positions');
+      if (d.atmXp != null) $('tAtm').textContent = fmt(d.atmXp) + ' XP';
+      $('posList').innerHTML = d.open.length
+        ? d.open.map((p) => {
+            const pnl = p.pnlXp >= 0 ? '+' + fmt(p.pnlXp) : '−' + fmt(Math.abs(p.pnlXp));
+            return '<div class="pos-row"><div><b>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + fmt(p.entryPricePkr) + ' PKR' +
+              '<br><span class="muted">Now ' + fmt(p.currentPricePkr) + ' PKR • Liq ' + fmt(p.liquidationPricePkr) + ' PKR' + (p.tpPricePkr ? ' • TP ' + fmt(p.tpPricePkr) : '') + (p.slPricePkr ? ' • SL ' + fmt(p.slPricePkr) : '') + '</span></div>' +
+              '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
+          }).join('')
+        : '<p class="muted">No open positions.</p>';
+      document.querySelectorAll('[data-pos-close]').forEach((el) => el.addEventListener('click', async () => {
+        try {
+          const r = await api('/api/positions/close', { method: 'POST', body: { positionId: el.dataset.posClose } });
+          msg(r.alreadyClosed ? 'That position was already closed (' + (r.closeReason || 'closed') + '). P/L ' + fmt(r.pnlXp) + ' XP.' : 'Position closed. P/L ' + fmt(r.pnlXp) + ' XP.');
+          loadPositions(); loadMe();
+        } catch (e) { msg(errText(e), false); }
+      }));
+      $('posHistory').innerHTML = d.closed.length
+        ? d.closed.map((p) => '<li><span>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + fmt(p.entryPricePkr) + ' PKR • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>').join('')
+        : '<li class="muted">No trades yet.</li>';
+    } catch (e) { /* ignore */ }
+  }
+  // Direction / leverage / margin-mode / timeframe / chart toggles.
+  function setDir(dir) {
+    state.tradeDir = dir;
+    $('dirLongBtn').classList.toggle('active', dir === 'long');
+    $('dirShortBtn').classList.toggle('active', dir === 'short');
+    $('posTp').placeholder = dir === 'long' ? 'Above entry for LONG' : 'Below entry for SHORT';
+    $('posSl').placeholder = dir === 'long' ? 'Below entry for LONG' : 'Above entry for SHORT';
+    updatePosPreview();
+  }
+  $('dirLongBtn').addEventListener('click', () => setDir('long'));
+  $('dirShortBtn').addEventListener('click', () => setDir('short'));
+  document.querySelectorAll('.lev-btn').forEach((b) => b.addEventListener('click', () => {
+    state.tradeLev = parseInt(b.dataset.lev, 10);
+    document.querySelectorAll('.lev-btn').forEach((x) => x.classList.toggle('active', x === b));
+    updatePosPreview();
+  }));
+  document.querySelectorAll('.mm-btn').forEach((b) => b.addEventListener('click', () => {
+    state.tradeMm = b.dataset.mm;
+    document.querySelectorAll('.mm-btn').forEach((x) => x.classList.toggle('active', x === b));
+  }));
+  document.querySelectorAll('.tf-btn').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.tf) {
+      state.tradeTf = b.dataset.tf;
+      document.querySelectorAll('.tf-btn[data-tf]').forEach((x) => x.classList.toggle('active', x === b));
+      loadXpCandles();
+    } else if (b.dataset.chart) {
+      state.chartMode = b.dataset.chart;
+      document.querySelectorAll('.tf-btn[data-chart]').forEach((x) => x.classList.toggle('active', x === b));
+      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+    } else if (b.dataset.ma !== undefined) {
+      state.showMA = !state.showMA;
+      b.classList.toggle('active', state.showMA);
+      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+    }
+  }));
+  $('posMargin').addEventListener('input', updatePosPreview);
+  // Initial toggle state: LONG, 10x (HTML default), Isolated, 15m, candles.
+  setDir('long');
+  document.querySelector('.tf-btn[data-chart="candle"]').classList.add('active');
+  $('posOpenBtn').addEventListener('click', async () => {
+    try {
+      const d = await api('/api/positions/open', {
+        method: 'POST',
+        body: {
+          direction: state.tradeDir,
+          marginXp: $('posMargin').value,
+          leverage: state.tradeLev,
+          marginMode: state.tradeMm,
+          tp: $('posTp').value || null,
+          sl: $('posSl').value || null,
+        },
+      });
+      msg('Position opened: ' + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + fmt(d.entryPricePkr) + ' PKR.');
+      loadPositions(); loadMe();
     } catch (e) { msg(errText(e), false); }
   });
 
@@ -411,6 +676,60 @@
     } catch (e) { msg(errText(e), false); }
   });
 
+  // ---------- code breaker ----------
+  state.cbGameId = null;
+  function renderCbGames(games) {
+    $('cbGames').innerHTML = games.length
+      ? games.map((g) => '<li><span>Stake ' + fmt(g.stake) + ' XP • ' + g.attemptsUsed + ' tries</span><b>' + g.status.toUpperCase() + (g.status === 'won' ? ' +' + fmt(g.payout) + ' XP' : '') + '</b></li>').join('')
+      : '<li class="muted">No games yet.</li>';
+  }
+  async function loadCbGames() {
+    if (!state.token) return;
+    try {
+      const d = await api('/api/codebreaker/history');
+      renderCbGames(d.games);
+    } catch (e) { /* ignore */ }
+  }
+  $('cbStartBtn').addEventListener('click', async () => {
+    try {
+      const d = await api('/api/codebreaker/start', { method: 'POST', body: { stake: $('cbStake').value } });
+      state.cbGameId = d.gameId;
+      $('cbPlay').style.display = 'block';
+      $('cbLeft').textContent = d.attemptsLeft;
+      $('cbResult').textContent = 'Game started — guess the 4-digit code.';
+      $('cbResult').style.color = '';
+      $('cbGuesses').innerHTML = '';
+      $('cbGuess').value = '';
+      $('cbGuessBtn').disabled = false;
+      loadCbGames();
+      loadMe();
+    } catch (e) { msg(errText(e), false); }
+  });
+  $('cbGuessBtn').addEventListener('click', async () => {
+    if (!state.cbGameId) { msg('Start a game first.', false); return; }
+    const guess = $('cbGuess').value.trim();
+    try {
+      const d = await api('/api/codebreaker/guess', { method: 'POST', body: { gameId: state.cbGameId, guess } });
+      $('cbLeft').textContent = d.attemptsLeft;
+      $('cbGuesses').innerHTML = '<li><span>' + esc(guess) + '</span><b>' + d.exact + ' exact • ' + d.partial + ' partial</b></li>' + $('cbGuesses').innerHTML;
+      $('cbGuess').value = '';
+      if (d.status === 'won') {
+        $('cbResult').textContent = 'Solved! The code was ' + d.secret + ' — you won ' + fmt(d.payout) + ' XP.';
+        $('cbResult').style.color = '#007a46';
+        $('cbGuessBtn').disabled = true;
+      } else if (d.status === 'lost') {
+        $('cbResult').textContent = 'Out of tries — the code was ' + d.secret + '. Stake lost.';
+        $('cbResult').style.color = '#e63946';
+        $('cbGuessBtn').disabled = true;
+      } else {
+        $('cbResult').textContent = d.exact + ' exact, ' + d.partial + ' partial — ' + d.attemptsLeft + ' tries left.';
+        $('cbResult').style.color = '';
+      }
+      loadCbGames();
+      loadMe();
+    } catch (e) { msg(errText(e), false); }
+  });
+
   // ---------- withdrawals (two-step: PIN, then emailed OTP) ----------
   async function loadPayoutAccounts() {
     if (!state.token) return;
@@ -418,12 +737,12 @@
       const d = await api('/api/payout-accounts');
       const sel = $('wdSaved');
       const cur = sel.value;
-      sel.innerHTML = '<option value="">Use a new account number below</option>' +
-        d.payoutAccounts.map((p) => '<option value="' + p.id + '">' + esc(p.method) + ' • ' + esc(p.number) + '</option>').join('');
+      sel.innerHTML = '<option value="">Use a new wallet address below</option>' +
+        d.payoutAccounts.map((p) => '<option value="' + p.id + '">Wallet • ' + esc(p.number) + '</option>').join('');
       if (d.payoutAccounts.some((p) => String(p.id) === cur)) sel.value = cur;
       $('paList').innerHTML = d.payoutAccounts.length
-        ? d.payoutAccounts.map((p) => '<li><span>' + esc(p.method) + ' • ' + esc(p.number) + '</span><button class="btn ghost" data-pa-del="' + p.id + '">Delete</button></li>').join('')
-        : '<li class="muted">No saved payout accounts yet.</li>';
+        ? d.payoutAccounts.map((p) => '<li><span>Wallet • ' + esc(p.number) + '</span><button class="btn ghost" data-pa-del="' + p.id + '">Delete</button></li>').join('')
+        : '<li class="muted">No saved wallet addresses yet.</li>';
       document.querySelectorAll('[data-pa-del]').forEach((el) => el.addEventListener('click', async () => {
         try { await api('/api/payout-accounts/' + el.dataset.paDel, { method: 'DELETE' }); msg('Payout account deleted.'); loadPayoutAccounts(); } catch (e) { msg(errText(e), false); }
       }));
@@ -431,22 +750,20 @@
   }
   $('wdSaved').addEventListener('change', async () => {
     const id = $('wdSaved').value;
-    if (!id) { $('wdMethod').disabled = false; $('wdNumber').disabled = false; return; }
+    if (!id) { $('wdNumber').disabled = false; return; }
     try {
       const d = await api('/api/payout-accounts');
       const p = d.payoutAccounts.find((x) => String(x.id) === id);
       if (p) {
-        $('wdMethod').value = p.method;
         $('wdNumber').value = p.number;
-        $('wdMethod').disabled = true;
         $('wdNumber').disabled = true;
       }
     } catch (e) { /* ignore */ }
   });
   $('paBtn').addEventListener('click', async () => {
     try {
-      await api('/api/payout-accounts', { method: 'POST', body: { method: $('paMethod').value, number: $('paNumber').value, pin: $('paPin').value } });
-      msg('Payout account saved.');
+      await api('/api/payout-accounts', { method: 'POST', body: { method: 'wallet', number: $('paNumber').value, pin: $('paPin').value } });
+      msg('Wallet address saved.');
       $('paNumber').value = ''; $('paPin').value = '';
       loadPayoutAccounts();
     } catch (e) { msg(errText(e), false); }
@@ -456,7 +773,7 @@
       const body = { amount: $('wdAmount').value, pin: $('wdPin').value };
       const savedId = $('wdSaved').value;
       if (savedId) body.payoutAccountId = savedId;
-      else { body.method = $('wdMethod').value; body.accountNumber = $('wdNumber').value; }
+      else body.walletAddress = $('wdNumber').value;
       const d = await api('/api/withdraw', { method: 'POST', body });
       if (d.status === 'awaiting_member_otp') {
         $('wdOtpBox').style.display = 'block';
@@ -490,7 +807,7 @@
     try {
       const d = await api('/api/withdrawals');
       $('wdList').innerHTML = d.withdrawals.length
-        ? d.withdrawals.map((w) => '<li><span>' + esc(w.method) + ' • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + (w.status === 'awaiting_member_otp' ? 'pending' : w.status) + '">' + (w.status === 'awaiting_member_otp' ? 'AWAITING CODE' : w.status.toUpperCase()) + '</span></li>').join('')
+        ? d.withdrawals.map((w) => '<li><span>Wallet • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + (w.status === 'awaiting_member_otp' ? 'pending' : w.status) + '">' + (w.status === 'awaiting_member_otp' ? 'AWAITING CODE' : w.status.toUpperCase()) + '</span></li>').join('')
         : '<li class="muted">No requests yet.</li>';
     } catch (e) { /* ignore */ }
   }
@@ -540,10 +857,10 @@
       $('oCash').textContent = fmt(c.total_cash) + ' XP';
       $('oPendWd').textContent = c.pending_withdrawals;
       $('oPendPur').textContent = c.pending_purchases;
-      const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentPkr: 0, pendingCount: 0 };
+      const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentUsd: 0, pendingCount: 0 };
       $('oTodaySent').textContent = tw.sentCount;
       $('oTodayXp').textContent = fmt(tw.sentXp) + ' XP';
-      $('oTodayPkr').textContent = fmt(tw.sentPkr) + ' PKR';
+      $('oTodayUsd').textContent = '$' + fmt(tw.sentUsd);
       $('oTodayPend').textContent = tw.pendingCount;
       $('itAccount').innerHTML = '<option value="">Pick an account…</option>' +
         d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + ' • ' + esc(a.referral_code) + '</option>').join('');
@@ -554,17 +871,17 @@
           '<a href="sms:?body=' + text + '">SMS</a> · <a href="mailto:' + esc(x.email) + '?subject=Expense%20verification%20code&body=' + text + '">Email</a></span></div>';
       }).join('') : '<p class="muted">No pending codes.</p>';
       $('ownerWithdrawals').innerHTML = d.pendingWithdrawals.length ? d.pendingWithdrawals.map((w) => {
-        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • ' + esc(w.method) + ' • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP (' + fmt(w.amount_pkr) + ' PKR)</b></div>' +
-          '<div class="otp-card" data-wd="' + w.id + '" data-otp="' + esc(w.otp_code) + '"><div class="code">' + esc(w.otp_code) + '</div><small>Tap this code once to approve &amp; send — one click</small></div>' +
-          '<div class="btn-row"><button class="btn red" data-reject="' + w.id + '">Reject</button>' +
+        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP (' + fmt(w.amount_pkr) + ' PKR)</b></div>' +
+          '<div class="btn-row"><button class="btn gold" data-approve-wd="' + w.id + '">Approve &amp; Send — 1 tap</button>' +
+          '<button class="btn red" data-reject="' + w.id + '">Reject</button>' +
           '<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-direct="' + w.id + '" style="width:auto"> Direct ATM ($15 fee)</label></div></div>';
       }).join('') : '<p class="muted">No pending withdrawals.</p>';
-      document.querySelectorAll('.otp-card').forEach((el) => {
+      document.querySelectorAll('[data-approve-wd]').forEach((el) => {
         el.addEventListener('click', async () => {
-          const direct = document.querySelector('[data-direct="' + el.dataset.wd + '"]');
+          const direct = document.querySelector('[data-direct="' + el.dataset.approveWd + '"]');
           try {
-            const r = await api('/api/owner/approve-withdrawal', { owner: true, method: 'POST', body: { withdrawalId: el.dataset.wd, otp: el.dataset.otp, directAtm: !!(direct && direct.checked) } });
-            msg('Sent ' + fmt(r.amountXp) + ' XP via ' + r.method + ' to ' + r.accountNumber + '.');
+            const r = await api('/api/owner/approve-withdrawal', { owner: true, method: 'POST', body: { withdrawalId: el.dataset.approveWd, directAtm: !!(direct && direct.checked) } });
+            msg('Sent $' + fmt(r.amountUsd) + ' (' + fmt(r.netXp) + ' XP net, fee ' + fmt(r.feeXp) + ' XP) to wallet ' + r.accountNumber + '.');
             openOwner();
           } catch (e) { msg(errText(e), false); }
         });
@@ -585,7 +902,7 @@
         try { await api('/api/owner/approve-purchase', { owner: true, method: 'POST', body: { purchaseId: el.dataset.rejectPur, approve: false } }); msg('Purchase rejected.'); openOwner(); } catch (e) { msg(errText(e), false); }
       }));
       $('ownerAccounts').innerHTML = '<table><tr><th>Name</th><th>Email</th><th>Referral</th><th>ATM</th><th>Cash</th><th>Status</th><th></th></tr>' +
-        d.accounts.map((a) => '<tr><td>' + esc(a.name) + '</td><td>' + esc(a.email) + '</td><td>' + esc(a.referral_code) + '</td><td>' + fmt(a.atm_xp) + '</td><td>' + fmt(a.cash_xp) + '</td><td>' + esc(a.status) + (a.verified ? ' ✓' : '') + '</td>' +
+        d.accounts.map((a) => '<tr><td>' + esc(a.name) + ' ' + statusBadge(a.statusTag) + '</td><td>' + esc(a.email) + '</td><td>' + esc(a.referral_code) + '</td><td>' + fmt(a.atm_xp) + '</td><td>' + fmt(a.cash_xp) + '</td><td>' + esc(a.status) + (a.verified ? ' ✓' : '') + '</td>' +
           '<td><button class="btn ghost" data-suspend="' + a.id + '">' + (a.status === 'suspended' ? 'Unsuspend' : 'Suspend') + '</button> ' +
           '<button class="btn ghost" data-verify-now="' + esc(a.email) + '">Verify now</button> ' +
           '<button class="btn ghost" data-unblock="' + esc(a.email) + '">Unblock</button></td></tr>').join('') + '</table>';
@@ -640,6 +957,8 @@
   // ---------- boot ----------
   (async function boot() {
     await loadPrices();
+    await loadXpCandles();
+    startHeroAnim();
     if (state.token) {
       try {
         const d = await api('/api/me');

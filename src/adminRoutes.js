@@ -4,8 +4,8 @@
 // only from the ADMIN_PIN environment variable (Render -> Environment).
 // If ADMIN_PIN is not set, owner login is refused with owner_pin_not_set.
 const express = require('express');
-const { getPool, withTx, num } = require('./db');
-const { getXpPrice, round2 } = require('./prices');
+const { getPool, withTx, num, statusTagFor } = require('./db');
+const { getXpPrice, getUsdPkr, round2 } = require('./prices');
 const auth = require('./auth');
 
 function bad(res, status, error, extra = {}) {
@@ -54,7 +54,7 @@ function router() {
       const pkt = new Date(now.getTime() + 5 * 60 * 60 * 1000);
       const dayStart = new Date(Date.UTC(pkt.getUTCFullYear(), pkt.getUTCMonth(), pkt.getUTCDate(), 0, 0, 0) - 5 * 60 * 60 * 1000);
       const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-      const [counts, accounts, codes, wds, purs, led, miles, today] = await Promise.all([
+      const [counts, accounts, codes, wds, purs, led, miles, today, pendW] = await Promise.all([
         pool.query(`SELECT
           (SELECT COUNT(*) FROM accounts) AS accounts,
           (SELECT COUNT(*) FROM accounts WHERE verified) AS verified,
@@ -72,8 +72,12 @@ function router() {
            FROM verification_codes vc JOIN accounts a ON a.id = vc.account_id
            WHERE vc.used = FALSE AND vc.expires_at > now() ORDER BY vc.created_at DESC LIMIT 100`
         ),
+        // Pending withdrawals: explicit columns — the old owner approval
+        // code (otp_code) is never returned any more (removed 2026-12-06).
         pool.query(
-          `SELECT w.*, a.name, a.email FROM withdrawals w JOIN accounts a ON a.id = w.account_id
+          `SELECT w.id, w.account_id, w.method, w.account_number, w.amount_xp, w.amount_pkr,
+                  w.status, w.requested_at, w.decided_at, a.name, a.email
+           FROM withdrawals w JOIN accounts a ON a.id = w.account_id
            WHERE w.status = 'pending' ORDER BY w.requested_at ASC`
         ),
         pool.query(
@@ -92,21 +96,33 @@ function router() {
           `SELECT
              (SELECT COUNT(*) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_count,
              (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_xp,
-             (SELECT COALESCE(SUM(amount_pkr),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_pkr,
+             (SELECT COALESCE(SUM(amount_usd),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_usd,
              (SELECT COUNT(*) FROM withdrawals WHERE status = 'pending' AND requested_at >= $1 AND requested_at < $2) AS today_pending_count`,
           [dayStart.toISOString(), dayEnd.toISOString()]
         ),
+        // Accounts with a withdrawal currently in progress (for status tags).
+        pool.query(
+          `SELECT DISTINCT account_id FROM withdrawals
+           WHERE status IN ('pending','awaiting_member_otp')`
+        ),
       ]);
+      // Status tag per account (blue withdraw > green active > colourless
+      // verified > unverified no tag), computed server-side.
+      const pendIds = new Set(pendW.rows.map((r) => r.account_id));
+      const accountsWithTag = accounts.rows.map((a) => ({
+        ...a,
+        statusTag: statusTagFor(a, pendIds.has(a.id)),
+      }));
       res.json({
         ok: true,
         counts: counts.rows[0],
         todayWithdrawals: {
           sentCount: Number(today.rows[0].today_sent_count),
           sentXp: num(today.rows[0].today_sent_xp),
-          sentPkr: num(today.rows[0].today_sent_pkr),
+          sentUsd: num(today.rows[0].today_sent_usd),
           pendingCount: Number(today.rows[0].today_pending_count),
         },
-        accounts: accounts.rows,
+        accounts: accountsWithTag,
         pendingCodes: codes.rows,
         pendingWithdrawals: wds.rows,
         pendingPurchases: purs.rows,
@@ -215,24 +231,28 @@ function router() {
     }
   });
 
-  // ONE-CLICK withdrawal approval: the owner taps the OTP code shown in the
-  // panel. The code must match the one generated for this withdrawal and
-  // must not be expired. On success the withdrawal is marked Sent, the
-  // member's Cash is debited, and the receipt (method, number, amount, time)
-  // is returned. Direct ATM withdrawals carry a $15 fee, charged here.
+  // ONE-CLICK withdrawal approval: the owner taps "Approve & Send" once.
+  // No approval code any more (removed 2026-12-06) — approval is a plain
+  // one-call action. Payout goes to the member's wallet address (USDT /
+  // dollar wallet) at the live dollar rate, with a flat 0.2 XP fee
+  // deducted from the amount (net XP = amount - 0.2). The full withdrawn
+  // amount still credits the root account; the member is paid the USD
+  // value of the NET XP. On success the withdrawal is marked Sent, the
+  // member's Cash is debited, and the receipt (method, wallet address,
+  // XP amount, fee, net XP, USD, time) is returned. Direct ATM
+  // withdrawals carry a $15 fee, charged here.
   r.post('/approve-withdrawal', needOwner, async (req, res) => {
     const withdrawalId = parseInt(req.body.withdrawalId, 10);
-    const otp = String(req.body.otp || '').trim();
     const directAtm = req.body.directAtm === true; // $15 fee route
-    if (!withdrawalId || !otp) return bad(res, 400, 'otp_required');
+    if (!withdrawalId) return bad(res, 400, 'withdrawal_required');
     try {
+      const xp = await getXpPrice(pool);
+      const usdPkr = await getUsdPkr(pool);
       const out = await withTx(async (c) => {
         const w = await c.query('SELECT * FROM withdrawals WHERE id = $1', [withdrawalId]);
         if (!w.rows.length) throw Object.assign(new Error('withdrawal_not_found'), { code: 'withdrawal_not_found' });
         const wd = w.rows[0];
         if (wd.status !== 'pending') throw Object.assign(new Error('already_decided'), { code: 'already_decided' });
-        if (wd.otp_code !== otp) throw Object.assign(new Error('otp_wrong'), { code: 'otp_wrong' });
-        if (wd.otp_expires_at && new Date(wd.otp_expires_at) < new Date()) throw Object.assign(new Error('otp_expired'), { code: 'otp_expired' });
         const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [wd.account_id]);
         const a = acc.rows[0];
         // Cash must still cover this withdrawal plus other pending holds.
@@ -240,24 +260,29 @@ function router() {
           "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status = 'pending' AND id <> $2",
           [a.id, withdrawalId]
         );
-        const feeXp = directAtm ? 15 : 0;
-        if (num(a.cash_xp) < num(wd.amount_xp) + num(hold.rows[0].s) + feeXp) {
+        const directFeeXp = directAtm ? 15 : 0;
+        if (num(a.cash_xp) < num(wd.amount_xp) + num(hold.rows[0].s) + directFeeXp) {
           throw Object.assign(new Error('insufficient_cash'), { code: 'insufficient_cash' });
         }
-        const cashAfter = round2(num(a.cash_xp) - num(wd.amount_xp) - feeXp);
+        // Flat 0.2 XP fee on every withdrawal, deducted from the amount.
+        const feeXp = 0.2;
+        const netXp = round2(num(wd.amount_xp) - feeXp);
+        const amountUsd = (xp.xpPkr && usdPkr) ? round2(netXp * xp.xpPkr / usdPkr) : null;
+        const cashAfter = round2(num(a.cash_xp) - num(wd.amount_xp) - directFeeXp);
         await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [cashAfter, a.id]);
-        await c.query("UPDATE withdrawals SET status = 'sent', decided_at = now() WHERE id = $1", [withdrawalId]);
+        await c.query("UPDATE withdrawals SET status = 'sent', decided_at = now(), amount_usd = $1 WHERE id = $2", [amountUsd === null ? 0 : amountUsd, withdrawalId]);
         await ledger(c, a.id, 'withdrawal_sent', -num(wd.amount_xp), 'cash', cashAfter,
-          'Withdrawal sent via ' + wd.method + ' to ' + wd.account_number + (directAtm ? ' (direct ATM, $15 fee)' : ''), 'withdrawal', withdrawalId);
-        if (feeXp) {
-          await ledger(c, a.id, 'withdrawal_fee', -feeXp, 'cash', cashAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);
+          'Withdrawal sent to wallet ' + wd.account_number + (directAtm ? ' (direct ATM, $15 fee)' : ''), 'withdrawal', withdrawalId);
+        await ledger(c, a.id, 'withdrawal_fee', -feeXp, 'cash', cashAfter, 'Withdrawal fee (0.2 XP)', 'withdrawal', withdrawalId);
+        if (directFeeXp) {
+          await ledger(c, a.id, 'withdrawal_fee', -directFeeXp, 'cash', cashAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);
         }
         // Withdrawn coins go to the root (owner) account's ATM — same
         // wallet as the one-time ATM->Cash fee. This is behind the scenes:
         // the member's screen never says the tokens go to the owner.
         const root = await c.query('SELECT id, atm_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
         if (root.rows.length) {
-          const rootCredit = round2(num(wd.amount_xp) + feeXp);
+          const rootCredit = round2(num(wd.amount_xp) + directFeeXp);
           const rootAfter = round2(num(root.rows[0].atm_xp) + rootCredit);
           await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
           await ledger(c, root.rows[0].id, 'withdrawal_in', rootCredit, 'atm', rootAfter,
@@ -269,6 +294,9 @@ function router() {
           amountXp: num(wd.amount_xp),
           amountPkr: num(wd.amount_pkr),
           feeXp,
+          directFeeXp,
+          netXp,
+          amountUsd,
           sentAt: new Date().toISOString(),
           cashAfter,
         };

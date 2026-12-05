@@ -1,14 +1,15 @@
 // End-to-end smoke test against an in-memory Postgres (pg-mem).
 // Run: npm test        (no real database, no network accounts needed)
-// Live price endpoints are exercised softly: if the public price sources
-// are unreachable the gold checks are skipped, not failed.
+// Prices are seeded into the DB cache right after section 1, so every
+// XP/USD math below is deterministic (1 XP = 66.47 PKR, USD = 276.10 PKR).
+// The live price check in section 1 is the only soft/live part.
 process.env.PG_MEM = '1';
 process.env.ADMIN_PIN = '1234';
 
 const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert/strict');
-const { getPool, runSchema } = require('../src/db');
+const { getPool, runSchema, convertGoldHoldings } = require('../src/db');
 const { createApp } = require('../src/appFactory');
 const mailer = require('../src/mailer');
 
@@ -63,6 +64,25 @@ async function main() {
     r = await call('GET', '/api/token-price');
     ok('token-price responds', r.status === 200 && (r.data.xpPkr === null || r.data.xpPkr > 25));
     if (r.data.xpPkr) console.log('      live XP price: ' + r.data.xpPkr + ' PKR (stale=' + r.data.stale + ')');
+
+    // Seed deterministic prices for the rest of the run: a fresh cache row
+    // (< 1h old) is used without any live fetch, so every XP/USD math
+    // below is exact. 1 XP = 66.47 PKR, USD = 276.10 PKR, gold $3800/oz.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('xp', '{"xpPkr":66.47,"cnyPkr":41.47}'::jsonb, now()),
+       ('usdpkr', '{"usdPkr":276.10}'::jsonb, now()),
+       ('gold', '{"usdPerOz":3800}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    r = await call('GET', '/api/token-price');
+    ok('seeded token-price is deterministic', r.status === 200 && r.data.xpPkr === 66.47 && r.data.usdPkr === 276.10 && r.data.stale === false);
+    const setXpPrice = async (v) => {
+      await pool.query(
+        "UPDATE price_cache SET value_json = $1::jsonb, updated_at = now() WHERE key = 'xp'",
+        [JSON.stringify({ xpPkr: v, cnyPkr: Math.round((v - 25) * 100) / 100 })]
+      );
+    };
 
     // 2. Owner login (wrong PIN, then right PIN)
     r = await call('POST', '/api/owner/login', { pin: '9999' });
@@ -149,7 +169,7 @@ async function main() {
     ok('emails were captured, none sent for real', sentEmails.length > emailsBefore);
     r = await call('POST', '/api/login', { email: 'sara@test.local', pin: '2222' });
     ok('Sara login works', r.status === 200 && !!r.data.token);
-    const saraToken = r.data.token;
+    let saraToken = r.data.token;
     r = await call('POST', '/api/owner/issue-tokens', { email: 'sara@test.local', amount: 100, wallet: 'atm', note: 'sara top-up' }, ownerToken);
     ok('owner issued 100 XP to Sara ATM', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, saraToken);
@@ -172,10 +192,14 @@ async function main() {
     ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 35);
 
     // 10. Withdrawal (two-step: PIN, then member OTP by email, then owner
-    // approves in 1 tap). Cash only, min 30, stays pending; owner approves.
-    r = await call('POST', '/api/withdraw', { method: 'jazzcash', accountNumber: '03001234567', amount: 30, pin: '2222' }, aliToken);
-    ok('withdrawal request created awaiting member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp');
-    r = await call('POST', '/api/withdraw', { method: 'jazzcash', accountNumber: '03001234567', amount: 20, pin: '2222' }, aliToken);
+    // approves in 1 tap). Wallet address ONLY (no JazzCash/Easypaisa/bank),
+    // Cash only, min 30 XP, flat 0.2 XP fee, paid in USD at the live rate.
+    const ALI_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    r = await call('POST', '/api/withdraw', { walletAddress: 'not-a-wallet', amount: 30, pin: '2222' }, aliToken);
+    ok('bad wallet address rejected', r.status === 400 && r.data.error === 'wallet_address_invalid');
+    r = await call('POST', '/api/withdraw', { walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, aliToken);
+    ok('wallet withdrawal request created awaiting member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    r = await call('POST', '/api/withdraw', { walletAddress: ALI_WALLET, amount: 20, pin: '2222' }, aliToken);
     ok('withdrawal below 30 XP rejected', r.status === 400);
     r = await call('POST', '/api/withdraw/confirm', { email: 'ali@test.local', code: '000000' }, aliToken);
     ok('wrong withdrawal OTP rejected, no state change', r.status === 400 && r.data.error === 'code_wrong');
@@ -186,15 +210,26 @@ async function main() {
     ok('withdrawal OTP code exists in DB', /^\d{6}$/.test(wCodeRow.rows[0].code));
     r = await call('POST', '/api/withdraw/confirm', { email: 'ali@test.local', code: wCodeRow.rows[0].code }, aliToken);
     ok('member OTP places withdrawal as pending', r.status === 200 && r.data.status === 'pending');
+    // No owner approval code any more (removed 2026-12-06): no code is
+    // generated for the withdrawal and approval needs only the id.
     const wdRow = await pool.query(
-      "SELECT id, otp_code FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='ali@test.local') ORDER BY id DESC LIMIT 1"
+      "SELECT id, method, otp_code FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='ali@test.local') ORDER BY id DESC LIMIT 1"
     );
     const wdId = wdRow.rows[0].id;
-    const wdOtp = wdRow.rows[0].otp_code;
-    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wdId, otp: '000000' }, ownerToken);
-    ok('approve with wrong OTP rejected', r.status === 400);
-    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wdId, otp: wdOtp }, ownerToken);
-    ok('one-tap approve marks withdrawal Sent', r.status === 200 && r.data.status === 'sent' && r.data.method === 'jazzcash');
+    ok('withdrawal is stored as a wallet payout', wdRow.rows[0].method === 'wallet');
+    ok('no owner approval code is generated for a withdrawal', !wdRow.rows[0].otp_code);
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const wdInOverview = r.data.pendingWithdrawals.find((w) => w.id === wdId);
+    ok('overview returns the pending withdrawal without any code', !!wdInOverview && !('otp_code' in wdInOverview) && !('otp_expires_at' in wdInOverview));
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: 999999 }, ownerToken);
+    ok('approve unknown withdrawal rejected', r.status === 400);
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wdId }, ownerToken);
+    ok('one-tap approve (no code) marks withdrawal Sent', r.status === 200 && r.data.status === 'sent' && r.data.method === 'wallet');
+    ok('withdrawal fee is flat 0.2 XP, net 29.8 XP', r.data.feeXp === 0.2 && r.data.netXp === 29.8);
+    ok('withdrawal USD math: 29.8 x 66.47 / 276.10 = $7.17', r.data.amountUsd === 7.17);
+    ok('receipt carries the wallet address', r.data.accountNumber === ALI_WALLET);
+    const wdUsd = await pool.query('SELECT amount_usd FROM withdrawals WHERE id = $1', [wdId]);
+    ok('USD amount stored on the withdrawal row', Number(wdUsd.rows[0].amount_usd) === 7.17);
     const aliCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='ali@test.local'");
     ok('Cash debited on send (60 - 30)', Number(aliCash.rows[0].cash_xp) === 30);
     const rootAtmAfterWd = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
@@ -202,19 +237,24 @@ async function main() {
     r = await call('GET', '/api/withdrawals', null, aliToken);
     ok('member sees withdrawal as sent', r.data.withdrawals[0].status === 'sent');
 
-    // 10b. Saved payout accounts + SadaPay withdrawal (Sara).
-    r = await call('POST', '/api/payout-accounts', { method: 'sadapay', number: '03009876543', pin: '9999' }, saraToken);
+    // 10b. Saved wallet addresses + wallet withdrawal (Sara).
+    const SARA_WALLET = '0xAbC1234567890aBcDeF1234567890AbCdEf1234';
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: SARA_WALLET, pin: '9999' }, saraToken);
     ok('saving a payout account with wrong PIN rejected', r.status === 401 && r.data.error === 'wrong_pin');
-    r = await call('POST', '/api/payout-accounts', { method: 'notamethod', number: '03009876543', pin: '2222' }, saraToken);
-    ok('saving a payout account with bad method rejected', r.status === 400);
+    r = await call('POST', '/api/payout-accounts', { method: 'jazzcash', number: '03009876543', pin: '2222' }, saraToken);
+    ok('local method rejected for payout accounts', r.status === 400 && r.data.error === 'method_invalid');
     r = await call('POST', '/api/payout-accounts', { method: 'sadapay', number: '03009876543', pin: '2222' }, saraToken);
-    ok('payout account saved with PIN confirmation', r.status === 200 && r.data.payoutAccount.method === 'sadapay');
+    ok('SadaPay rejected for payout accounts', r.status === 400 && r.data.error === 'method_invalid');
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: 'short', pin: '2222' }, saraToken);
+    ok('bad wallet address rejected for payout accounts', r.status === 400 && r.data.error === 'wallet_address_invalid');
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: SARA_WALLET, pin: '2222' }, saraToken);
+    ok('wallet address saved with PIN confirmation', r.status === 200 && r.data.payoutAccount.method === 'wallet' && r.data.payoutAccount.number === SARA_WALLET);
     const saraPaId = r.data.payoutAccount.id;
     r = await call('GET', '/api/payout-accounts', null, saraToken);
-    ok('saved payout accounts list', r.status === 200 && r.data.payoutAccounts.length === 1);
-    // Withdraw 30 XP via the saved SadaPay account: PIN, then emailed OTP.
+    ok('saved wallet addresses list', r.status === 200 && r.data.payoutAccounts.length === 1 && r.data.payoutAccounts[0].method === 'wallet');
+    // Withdraw 30 XP via the saved wallet address: PIN, then emailed OTP.
     r = await call('POST', '/api/withdraw', { payoutAccountId: saraPaId, amount: 30, pin: '2222' }, saraToken);
-    ok('withdrawal via saved account awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp' && r.data.emailSent === true);
+    ok('withdrawal via saved wallet awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp' && r.data.emailSent === true);
     const saraWdMail = sentEmails.filter((m) => m.to === 'sara@test.local' && m.purpose === 'withdrawal');
     ok('withdrawal OTP emailed to the member', saraWdMail.length === 1 && /^\d{6}$/.test(saraWdMail[0].code));
     r = await call('POST', '/api/withdraw/confirm', { email: 'sara@test.local', code: '000000' }, saraToken);
@@ -228,20 +268,21 @@ async function main() {
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     ok('today pending withdrawals counted', r.data.todayWithdrawals.pendingCount === 1);
     const saraWd = await pool.query(
-      "SELECT id, otp_code FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='sara@test.local') ORDER BY id DESC LIMIT 1"
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='sara@test.local') ORDER BY id DESC LIMIT 1"
     );
-    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: saraWd.rows[0].id, otp: saraWd.rows[0].otp_code }, ownerToken);
-    ok('SadaPay withdrawal approved and sent', r.status === 200 && r.data.status === 'sent' && r.data.method === 'sadapay');
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: saraWd.rows[0].id }, ownerToken);
+    ok('wallet withdrawal approved and sent (no code)', r.status === 200 && r.data.status === 'sent' && r.data.method === 'wallet');
+    ok('Sara withdrawal fee 0.2 XP, net 29.8 XP, $7.17', r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 7.17);
     const saraCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='sara@test.local'");
     ok('Sara Cash debited on send (30 - 30)', Number(saraCash.rows[0].cash_xp) === 0);
     const rootAtmAfterSara = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
     ok('Sara withdrawal credited to root ATM (65 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 95);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
-    ok('today withdrawals box counts both sends', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Number(r.data.todayWithdrawals.sentPkr) > 3000);
+    ok('today withdrawals box counts both sends in USD', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - 14.34) < 0.01);
     r = await call('DELETE', '/api/payout-accounts/' + saraPaId, null, saraToken);
-    ok('saved payout account deleted', r.status === 200);
+    ok('saved wallet address deleted', r.status === 200);
     r = await call('GET', '/api/payout-accounts', null, saraToken);
-    ok('saved payout accounts list empty after delete', r.data.payoutAccounts.length === 0);
+    ok('saved wallet addresses list empty after delete', r.data.payoutAccounts.length === 0);
 
     // 10c. PIN change + 24h withdrawal lock (Sara).
     r = await call('POST', '/api/change-pin', { currentPin: '9999', newPin: '4444' }, saraToken);
@@ -250,7 +291,7 @@ async function main() {
     ok('PIN change with short new PIN rejected', r.status === 400 && r.data.error === 'pin_invalid');
     r = await call('POST', '/api/change-pin', { currentPin: '2222', newPin: '4444' }, saraToken);
     ok('PIN changed', r.status === 200 && !!r.data.withdrawLockedUntil);
-    r = await call('POST', '/api/withdraw', { method: 'jazzcash', accountNumber: '03001234567', amount: 30, pin: '4444' }, saraToken);
+    r = await call('POST', '/api/withdraw', { walletAddress: SARA_WALLET, amount: 30, pin: '4444' }, saraToken);
     ok('withdrawal locked for 24h after PIN change', r.status === 403 && r.data.error === 'withdraw_locked' && !!r.data.unlockAt);
     r = await call('POST', '/api/send-tokens', { to: 'EXP-6CV2E3', amount: 5, pin: '4444' }, saraToken);
     ok('transfers still work after PIN change (lock is withdrawals-only)', r.status === 200 && r.data.receiver === 'ABC');
@@ -265,19 +306,314 @@ async function main() {
     r = await call('POST', '/api/wheel', { pick: 5, bet: 2 }, aliToken);
     ok('wheel spin returns a result 0-9', r.status === 200 && r.data.result >= 0 && r.data.result <= 9 && typeof r.data.won === 'boolean');
 
-    // 12. Gold trading (soft: needs live price).
-    // Top up first: 0.1 g costs ~50 XP at the live price, Ali holds 50 total.
-    await call('POST', '/api/owner/issue-tokens', { email: 'ali@test.local', amount: 100, wallet: 'atm', note: 'gold test top-up' }, ownerToken);
-    const gm = await call('GET', '/api/gold-market');
-    if (gm.data && gm.data.xpPerGram) {
-      console.log('      live gold: $' + gm.data.usdPerOz + '/oz, ' + gm.data.xpPerGram + ' XP/g');
-      r = await call('POST', '/api/buy-gold', { grams: 0.1 }, aliToken);
-      ok('buy gold at live price', r.status === 200 && r.data.goldAfter > 0);
-      r = await call('POST', '/api/sell-gold', { grams: 0.1 }, aliToken);
-      ok('sell gold back for XP', r.status === 200 && r.data.proceeds > 0);
-    } else {
-      skip('gold buy/sell', 'live gold price unavailable in this run');
+    // 11b. Code Breaker (Sara, PIN now 4444; ATM 50, Cash 0).
+    r = await call('POST', '/api/login', { email: 'sara@test.local', pin: '4444' });
+    ok('Sara re-login for Code Breaker', r.status === 200 && !!r.data.token);
+    saraToken = r.data.token;
+    r = await call('POST', '/api/codebreaker/start', { stake: 1 }, saraToken);
+    ok('Code Breaker stake below 2 XP rejected', r.status === 400 && r.data.error === 'min_bet_2');
+    r = await call('POST', '/api/codebreaker/start', { stake: 5 }, saraToken);
+    ok('Code Breaker game started, 8 attempts', r.status === 200 && !!r.data.gameId && r.data.attemptsLeft === 8 && r.data.atmAfter === 45 && r.data.cashAfter === 0);
+    const cbGameId = r.data.gameId;
+    ok('game start response leaks no secret', !('secret' in r.data));
+    // Force a known secret to test feedback incl. duplicate digits.
+    await pool.query("UPDATE code_breaker_games SET secret = '1122' WHERE id = $1", [cbGameId]);
+    r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '1212' }, saraToken);
+    ok('duplicate digits: secret 1122, guess 1212 -> 2 exact 2 partial', r.status === 200 && r.data.exact === 2 && r.data.partial === 2 && r.data.attemptsLeft === 7 && r.data.status === 'in_progress');
+    ok('secret stays hidden while the game is open', r.data.secret === null && !JSON.stringify(r.data).includes('"1122"'));
+    r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '12' }, saraToken);
+    ok('short guess rejected', r.status === 400 && r.data.error === 'guess_invalid');
+    for (let i = 0; i < 7; i++) {
+      r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '0000' }, saraToken);
     }
+    ok('8 wrong tries loses the game and reveals the code', r.status === 200 && r.data.status === 'lost' && r.data.attemptsLeft === 0 && r.data.secret === '1122');
+    const saraAfterLose = await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'");
+    ok('lost stake is not refunded (ATM still 45)', Number(saraAfterLose.rows[0].atm_xp) === 45);
+    r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '1122' }, saraToken);
+    ok('guessing a finished game rejected', r.status === 400 && r.data.error === 'game_finished');
+    // Win tiers: 5x (<=4 tries), 3x (5-6), 2x (7-8).
+    async function forceWin(stake, secret, wrongBefore) {
+      const s = await call('POST', '/api/codebreaker/start', { stake }, saraToken);
+      assert.equal(s.status, 200, 'start game stake ' + stake);
+      const gid = s.data.gameId;
+      await pool.query('UPDATE code_breaker_games SET secret = $1 WHERE id = $2', [secret, gid]);
+      for (let i = 0; i < wrongBefore; i++) {
+        const g = await call('POST', '/api/codebreaker/guess', { gameId: gid, guess: '0000' }, saraToken);
+        assert.equal(g.status, 200, 'wrong guess ' + (i + 1));
+      }
+      const w = await call('POST', '/api/codebreaker/guess', { gameId: gid, guess: secret }, saraToken);
+      return w;
+    }
+    r = await forceWin(2, '1234', 0);
+    ok('win in 1 try pays 5x (stake 2 -> 10 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 1 && r.data.payout === 10 && r.data.atmAfter === 53);
+    r = await forceWin(2, '5678', 4);
+    ok('win in 5 tries pays 3x (stake 2 -> 6 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 5 && r.data.payout === 6 && r.data.atmAfter === 57);
+    r = await forceWin(2, '9012', 6);
+    ok('win in 7 tries pays 2x (stake 2 -> 4 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 7 && r.data.payout === 4 && r.data.atmAfter === 59);
+    // Stake order: ATM first, then Cash.
+    r = await call('POST', '/api/move-to-cash', { amount: 50, pin: '4444' }, saraToken);
+    ok('Sara moves 50 XP to Cash (free, fee unlocked)', r.status === 200 && r.data.atmAfter === 9 && r.data.cashAfter === 50);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, saraToken);
+    ok('stake takes ATM first (9) then Cash (1)', r.status === 200 && r.data.atmAfter === 0 && r.data.cashAfter === 49);
+    const cbOpenId = r.data.gameId;
+    await pool.query("UPDATE code_breaker_games SET secret = '4321' WHERE id = $1", [cbOpenId]);
+    r = await call('POST', '/api/codebreaker/guess', { gameId: cbOpenId, guess: '4321' }, saraToken);
+    ok('stake-order game won 5x back to ATM', r.status === 200 && r.data.status === 'won' && r.data.payout === 50 && r.data.atmAfter === 50);
+    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, saraToken);
+    const cbStillOpen = r.data.gameId;
+    r = await call('GET', '/api/codebreaker/history', null, saraToken);
+    const openGame = r.data.games.find((g) => g.id === cbStillOpen);
+    ok('history hides the secret of an open game', r.status === 200 && !!openGame && openGame.status === 'in_progress' && openGame.secret === null);
+    const wonGame = r.data.games.find((g) => g.id === cbOpenId);
+    ok('history shows a finished game with its payout', !!wonGame && wonGame.status === 'won' && wonGame.payout === 50);
+
+    // 11c. Account status tags (G): unverified -> null; verified 0 balance
+    // -> verified; verified + XP -> active; pending withdrawal -> withdraw.
+    const TAG_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    r = await call('POST', '/api/register', {
+      name: 'Tag Test', email: 'tag@test.local', phone: '03000000003', pin: '2222',
+      referralCode: 'EXP-6CV2E3', channel: 'sms',
+    });
+    ok('tag member registered', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/login', { email: 'tag@test.local', pin: '2222' });
+    ok('tag member login works', r.status === 200 && !!r.data.token);
+    const tagToken = r.data.token;
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('unverified account has no status tag', r.status === 200 && r.data.statusTag === null);
+    const tagCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='tag@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'tag@test.local', code: tagCode });
+    ok('tag member verified', r.status === 200 && r.data.verified === true);
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('verified account with 0 balance is "verified"', r.data.statusTag === 'verified');
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'tag@test.local', amount: 100, wallet: 'atm', note: 'tag test' }, ownerToken);
+    ok('owner issued 100 XP to tag member', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('verified account holding XP is "active"', r.data.statusTag === 'active');
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const tagInOverview = r.data.accounts.find((a) => a.email === 'tag@test.local');
+    ok('owner overview carries the active tag', !!tagInOverview && tagInOverview.statusTag === 'active');
+    r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, tagToken);
+    ok('tag member moves 30 XP to Cash (15 fee)', r.status === 200 && r.data.atmAfter === 55 && r.data.cashAfter === 30);
+    r = await call('POST', '/api/withdraw', { walletAddress: TAG_WALLET, amount: 30, pin: '2222' }, tagToken);
+    ok('tag member withdrawal awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('withdrawal in progress turns the tag blue ("withdraw")', r.data.statusTag === 'withdraw');
+    const tagWCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='tag@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'tag@test.local', code: tagWCode }, tagToken);
+    ok('tag member OTP places withdrawal as pending', r.status === 200 && r.data.status === 'pending');
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('pending withdrawal still shows "withdraw"', r.data.statusTag === 'withdraw');
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const tagInOverview2 = r.data.accounts.find((a) => a.email === 'tag@test.local');
+    ok('owner overview carries the withdraw tag', !!tagInOverview2 && tagInOverview2.statusTag === 'withdraw');
+    const tagWd = await pool.query(
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='tag@test.local') ORDER BY id DESC LIMIT 1"
+    );
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: tagWd.rows[0].id }, ownerToken);
+    ok('tag member withdrawal sent', r.status === 200 && r.data.status === 'sent' && r.data.amountUsd === 7.17);
+    r = await call('GET', '/api/me', null, tagToken);
+    ok('after the send the tag falls back to "active" (ATM 55 left)', r.data.statusTag === 'active');
+
+    // 11d. Landing page + XP price display rule (E) + status badge markup.
+    const homeRes = await fetch(base + '/');
+    const homeHtml = await homeRes.text();
+    ok('home serves 200 HTML', homeRes.status === 200 && homeHtml.includes('<html'));
+    ok('landing has the registration form up front', ['regName', 'regEmail', 'regPin', 'regRef', 'registerBtn'].every((id) => homeHtml.includes('id="' + id + '"')));
+    ok('landing has share buttons', homeHtml.includes('id="shareWa"') && homeHtml.includes('id="shareFb"') && homeHtml.includes('id="copyLinkBtn"'));
+    ok('landing has OG + Twitter meta tags', homeHtml.includes('property="og:title"') && homeHtml.includes('property="og:image"') && homeHtml.includes('name="twitter:card"') && homeHtml.includes('og-image.png'));
+    ok('landing has the hero chart and the XP terminal', homeHtml.includes('id="heroChart"') && homeHtml.includes('id="xpChart"') && homeHtml.includes('id="homeXpUsd"'));
+    ok('served HTML never shows the pricing formula', !/yuan/i.test(homeHtml));
+    const ogRes = await fetch(base + '/og-image.png');
+    ok('og-image.png serves 200 as an image', ogRes.status === 200 && (ogRes.headers.get('content-type') || '').startsWith('image/'));
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('app.js has no pricing formula text', !/yuan/i.test(appJs));
+    ok('status badge renders next to the member name', appJs.includes("esc(d.account.name) + ' ' + statusBadge(d.statusTag)"));
+    ok('status badge renders next to owner-list names', appJs.includes("esc(a.name) + ' ' + statusBadge(a.statusTag)"));
+    const stylesCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('badge colours defined (grey / green / blue)', stylesCss.includes('.vbadge') && stylesCss.includes('.vbadge.active') && stylesCss.includes('.vbadge.withdraw'));
+    ok('unconverted gold shows read-only in My Account', appJs.includes('goldGrams > 0') && appJs.includes('converts to XP once a gold price is saved'));
+
+    // 12. XP-only trading terminal (F2): gold conversion, XP candles,
+    // position math, TP/SL, isolated + cross liquidation.
+    // (a) Gold conversion migration: holdings convert at the last saved
+    // gold price; with no saved price they are left untouched.
+    const XP_PER_GRAM = Math.round(((3800 / 31.1035) * 276.10 / 66.47) * 100) / 100;
+    ok('gold conversion rate is 507.48 XP/g at seeded prices', XP_PER_GRAM === 507.48);
+    r = await call('POST', '/api/owner/create-account', {
+      name: 'Gold Holder', email: 'gold@test.local', phone: '03000000004', pin: '2222',
+    }, ownerToken);
+    ok('gold holder account created', r.status === 200 && !!r.data.accountId);
+    await pool.query("UPDATE accounts SET gold_grams = 2 WHERE email='gold@test.local'");
+    let conv = await convertGoldHoldings(pool);
+    ok('gold holdings converted to XP', conv.converted === 1 && conv.xpPerGram === 507.48);
+    let gh = await pool.query("SELECT atm_xp, gold_grams FROM accounts WHERE email='gold@test.local'");
+    ok('holder ATM credited 2g x 507.48, gold zeroed', Number(gh.rows[0].atm_xp) === 1014.96 && Number(gh.rows[0].gold_grams) === 0);
+    const ghLed = await pool.query(
+      "SELECT amount FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='gold@test.local') AND kind = 'gold_converted'"
+    );
+    ok('conversion written to the ledger', ghLed.rows.length === 1 && Number(ghLed.rows[0].amount) === 1014.96);
+    conv = await convertGoldHoldings(pool);
+    ok('conversion is idempotent (second run converts 0)', conv.converted === 0);
+    r = await call('POST', '/api/owner/create-account', {
+      name: 'Gold Holder 2', email: 'gold2@test.local', phone: '03000000005', pin: '2222',
+    }, ownerToken);
+    ok('second gold holder created', r.status === 200 && !!r.data.accountId);
+    await pool.query("UPDATE accounts SET gold_grams = 1 WHERE email='gold2@test.local'");
+    await pool.query("DELETE FROM price_cache WHERE key = 'gold'");
+    conv = await convertGoldHoldings(pool);
+    ok('no saved gold price: holdings left untouched', conv.converted === 0 && conv.skipped === true);
+    gh = await pool.query("SELECT gold_grams FROM accounts WHERE email='gold2@test.local'");
+    ok('holder still holds 1 g (never silently zeroed)', Number(gh.rows[0].gold_grams) === 1);
+    await pool.query(
+      "INSERT INTO price_cache (key, value_json, updated_at) VALUES ('gold', '{\"usdPerOz\":3800}'::jsonb, now())"
+    );
+    conv = await convertGoldHoldings(pool);
+    ok('conversion runs once a price is saved again', conv.converted === 1);
+    gh = await pool.query("SELECT atm_xp, gold_grams FROM accounts WHERE email='gold2@test.local'");
+    ok('second holder ATM credited 507.48, gold zeroed', Number(gh.rows[0].atm_xp) === 507.48 && Number(gh.rows[0].gold_grams) === 0);
+
+    // (b) XP candles: bucketing from real sampled prices only.
+    await pool.query('DELETE FROM xp_prices');
+    await pool.query(
+      `INSERT INTO xp_prices (price_pkr, sampled_at) VALUES
+       (60, '2026-12-06T00:01:00Z'), (62, '2026-12-06T00:05:00Z'), (61, '2026-12-06T00:10:00Z'),
+       (63, '2026-12-06T00:16:00Z'), (65, '2026-12-06T00:20:00Z')`
+    );
+    const BUCKET_A = Date.parse('2026-12-06T00:00:00Z');
+    const BUCKET_B = Date.parse('2026-12-06T00:15:00Z');
+    r = await call('GET', '/api/xp-candles?timeframe=15m');
+    const cA = r.data.candles.find((c) => c.t === BUCKET_A);
+    const cB = r.data.candles.find((c) => c.t === BUCKET_B);
+    ok('15m candles bucket real samples (60/62/60/61)', r.status === 200 && !!cA && cA.o === 60 && cA.h === 62 && cA.l === 60 && cA.c === 61);
+    ok('15m second bucket (63/65/63/65)', !!cB && cB.o === 63 && cB.h === 65 && cB.l === 63 && cB.c === 65);
+    ok('candles carry the live XP price', r.data.currentPricePkr === 66.47);
+    r = await call('GET', '/api/xp-candles?timeframe=1h');
+    const cH = r.data.candles.find((c) => c.t === BUCKET_A);
+    ok('1h candle merges both buckets (60/65/60/65)', !!cH && cH.o === 60 && cH.h === 65 && cH.l === 60 && cH.c === 65);
+    r = await call('GET', '/api/xp-candles?timeframe=banana');
+    ok('bad timeframe falls back to 15m', r.status === 200 && r.data.tf === '15m');
+
+    // (c) Positions: open/close math, TP/SL, liquidations.
+    // Sara: ATM 48, Cash 49 (after 11b). Top up 200 ATM -> 248.
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'sara@test.local', amount: 200, wallet: 'atm', note: 'positions test' }, ownerToken);
+    ok('Sara topped up for positions', r.status === 200 && r.data.balanceAfter === 248);
+    const saraAtm = async () => Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 1, leverage: 10, marginMode: 'isolated' }, saraToken);
+    ok('margin below 2 XP rejected', r.status === 400 && r.data.error === 'min_margin_2');
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 99999, leverage: 10, marginMode: 'isolated' }, saraToken);
+    ok('margin above ATM rejected', r.status === 400 && r.data.error === 'insufficient_atm');
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 3, marginMode: 'isolated' }, saraToken);
+    ok('leverage outside 1/5/10/20/50 rejected', r.status === 400 && r.data.error === 'leverage_invalid');
+    // LONG win: entry 66.47, price +10% to 73.12 -> P/L +665 PKR = +9.09 XP.
+    await setXpPrice(66.47);
+    let atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
+    ok('LONG 10x opened at 66.47, margin staked', r.status === 200 && r.data.entryPricePkr === 66.47 && r.data.status === 'open');
+    const longId = r.data.positionId;
+    ok('ATM debited by the margin', (await saraAtm()) === atmBefore - 10);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const liqLong = r.data.open.find((p) => p.id === longId);
+    ok('isolated LONG liquidation price is 59.82', !!liqLong && liqLong.liquidationPricePkr === 59.82 && liqLong.notionalPkr === 6647);
+    await setXpPrice(73.12);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const longLive = r.data.open.find((p) => p.id === longId);
+    ok('LONG +10% move: P/L +665 PKR / +9.09 XP / +100.05%', !!longLive && longLive.pnlPkr === 665 && longLive.pnlXp === 9.09 && longLive.pnlPct === 100.05);
+    r = await call('POST', '/api/positions/close', { positionId: longId }, saraToken);
+    ok('manual close credits margin + P/L (10 + 9.09)', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09);
+    ok('ATM after LONG win', (await saraAtm()) === atmBefore + 9.09);
+    // SHORT win: entry 66.47, price -10% to 59.82 -> P/L +332.5 PKR = +5.56 XP.
+    await setXpPrice(66.47);
+    atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
+    ok('SHORT 5x opened at 66.47', r.status === 200 && r.data.entryPricePkr === 66.47);
+    const shortId = r.data.positionId;
+    await setXpPrice(59.82);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const shortLive = r.data.open.find((p) => p.id === shortId);
+    ok('SHORT -10% move: P/L +332.5 PKR / +5.56 XP', !!shortLive && shortLive.pnlPkr === 332.5 && shortLive.pnlXp === 5.56);
+    r = await call('POST', '/api/positions/close', { positionId: shortId }, saraToken);
+    ok('SHORT close credits margin + P/L (10 + 5.56)', r.status === 200 && r.data.pnlXp === 5.56 && r.data.creditXp === 15.56);
+    ok('ATM after SHORT win', (await saraAtm()) === atmBefore + 5.56);
+    // LONG loss: entry 66.47, price to 63.15 -> P/L -166 PKR = -2.63 XP.
+    await setXpPrice(66.47);
+    atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
+    ok('LONG 5x opened for the loss test', r.status === 200);
+    const lossId = r.data.positionId;
+    await setXpPrice(63.15);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const lossLive = r.data.open.find((p) => p.id === lossId);
+    ok('LONG -5% move: P/L -166 PKR / -2.63 XP', !!lossLive && lossLive.pnlPkr === -166 && lossLive.pnlXp === -2.63);
+    r = await call('POST', '/api/positions/close', { positionId: lossId }, saraToken);
+    ok('LONG loss close credits margin + P/L (10 - 2.63)', r.status === 200 && r.data.pnlXp === -2.63 && r.data.creditXp === 7.37);
+    ok('ATM after LONG loss', (await saraAtm()) === atmBefore - 2.63);
+    // TP hit (LONG): entry 66.47, TP 70, price 70.5 -> closed 'tp'.
+    await setXpPrice(66.47);
+    atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 70, sl: 60 }, saraToken);
+    ok('LONG with TP 70 / SL 60 opened', r.status === 200);
+    const tpId = r.data.positionId;
+    await setXpPrice(70.5);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const tpClosed = r.data.closed.find((p) => p.id === tpId);
+    ok('TP hit closes the position with reason tp (+5.72 XP)', !!tpClosed && tpClosed.closeReason === 'tp' && tpClosed.pnlXp === 5.72 && !r.data.open.find((p) => p.id === tpId));
+    ok('ATM after TP close (net +5.72: -10 margin + 15.72 credit)', (await saraAtm()) === Math.round((atmBefore + 5.72) * 100) / 100);
+    // SL hit (SHORT): entry 66.47, SL 70, price 70.5 -> closed 'sl'.
+    await setXpPrice(66.47);
+    atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated', sl: 70 }, saraToken);
+    ok('SHORT with SL 70 opened', r.status === 200);
+    const slId = r.data.positionId;
+    await setXpPrice(70.5);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const slClosed = r.data.closed.find((p) => p.id === slId);
+    ok('SL hit closes the position with reason sl (-5.72 XP)', !!slClosed && slClosed.closeReason === 'sl' && slClosed.pnlXp === -5.72);
+    ok('ATM after SL close (net -5.72: -10 margin + 4.28 credit)', (await saraAtm()) === Math.round((atmBefore - 5.72) * 100) / 100);
+    // Isolated liquidation: LONG 10x, price to the 59.82 liquidation price.
+    await setXpPrice(66.47);
+    atmBefore = await saraAtm();
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
+    ok('LONG opened for isolated liquidation', r.status === 200);
+    const liqId = r.data.positionId;
+    await setXpPrice(59.82);
+    r = await call('GET', '/api/positions', null, saraToken);
+    const liqClosed = r.data.closed.find((p) => p.id === liqId);
+    ok('isolated liquidation: reason liquidation, P/L -10 XP (margin lost)', !!liqClosed && liqClosed.closeReason === 'liquidation' && liqClosed.pnlXp === -10);
+    ok('ATM after isolated liquidation (margin gone, nothing back)', (await saraAtm()) === Math.round((atmBefore - 10) * 100) / 100);
+    // Cross liquidation: fresh member, ATM 30, LONG 10x cross, margin 10.
+    r = await call('POST', '/api/owner/create-account', {
+      name: 'Cross Test', email: 'cross@test.local', phone: '03000000006', pin: '2222',
+    }, ownerToken);
+    ok('cross test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'cross@test.local', amount: 30, wallet: 'atm', note: 'cross test' }, ownerToken);
+    ok('cross member funded with 30 ATM', r.status === 200 && r.data.balanceAfter === 30);
+    r = await call('POST', '/api/login', { email: 'cross@test.local', pin: '2222' });
+    ok('cross member login works', r.status === 200 && !!r.data.token);
+    const crossToken = r.data.token;
+    await setXpPrice(66.47);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, crossToken);
+    ok('LONG 10x Cross opened', r.status === 200);
+    const crossId = r.data.positionId;
+    r = await call('GET', '/api/positions', null, crossToken);
+    const crossLive = r.data.open.find((p) => p.id === crossId);
+    ok('cross liquidation price is 46.53 (margin 10 + ATM 20 backing)', !!crossLive && crossLive.liquidationPricePkr === 46.53);
+    await setXpPrice(46);
+    r = await call('GET', '/api/positions', null, crossToken);
+    const crossClosed = r.data.closed.find((p) => p.id === crossId);
+    ok('cross liquidation: reason liquidation, P/L -30 XP (margin + ATM lost)', !!crossClosed && crossClosed.closeReason === 'liquidation' && crossClosed.pnlXp === -30);
+    const crossAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='cross@test.local'");
+    ok('cross liquidation wipes the ATM balance to 0', Number(crossAtm.rows[0].atm_xp) === 0);
+    // Trade history lists every closed position with its reason.
+    r = await call('GET', '/api/positions', null, saraToken);
+    const reasons = r.data.closed.map((p) => p.closeReason);
+    ok('trade history holds manual + tp + sl + liquidation closes', ['manual', 'tp', 'sl', 'liquidation'].every((x) => reasons.includes(x)));
+    await setXpPrice(66.47);
 
     // 13. PIN block: 5 wrong logins block the account; owner unblocks it.
     // Start clean: earlier tests already spent wrong-PIN attempts from the

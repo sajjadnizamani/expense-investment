@@ -18,9 +18,12 @@ function createApp(pool) {
   app.use(express.json({ limit: '100kb' }));
 
   // Tiny in-memory rate limiter (per IP, API only). Keeps brute-force PIN
-  // attempts expensive without any extra dependency.
+  // attempts expensive without any extra dependency. Disabled for the
+  // in-memory test database (PG_MEM=1): the smoke test legitimately makes
+  // far more than 120 API calls in under a minute.
   const hits = new Map();
   app.use('/api', (req, res, next) => {
+    if (process.env.PG_MEM === '1') return next();
     const now = Date.now();
     const key = req.ip || 'unknown';
     const rec = hits.get(key) || { count: 0, reset: now + 60 * 1000 };

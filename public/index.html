@@ -4,13 +4,25 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Expense Investment — XP Token Network</title>
+<meta name="description" content="Expense Investment — XP Token Network. Trade XP with leverage at live prices, win up to 10x on the Lucky Wheel, crack the Code Breaker for up to 5x, earn 10 XP per referral, and withdraw to your wallet at the live dollar rate.">
+<meta name="keywords" content="Expense Investment, XP token, XP trading, lucky wheel, code breaker, referral bonus, USDT withdrawal">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Expense Investment">
+<meta property="og:title" content="Expense Investment — XP Token Network">
+<meta property="og:description" content="Trade XP with leverage at live prices, win up to 10x on the Lucky Wheel, crack the Code Breaker for up to 5x, and earn 10 XP per referral.">
+<meta property="og:url" content="https://expense-investment.vercel.app/">
+<meta property="og:image" content="https://expense-investment.vercel.app/og-image.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Expense Investment — XP Token Network">
+<meta name="twitter:description" content="Trade XP with leverage at live prices, win up to 10x on the Lucky Wheel, crack the Code Breaker for up to 5x, and earn 10 XP per referral.">
+<meta name="twitter:image" content="https://expense-investment.vercel.app/og-image.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="ticker" aria-hidden="true"><div class="ticker-track" id="tickerTrack"><span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span><span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span></div></div>
+<div class="ticker" aria-hidden="true"><div class="ticker-track" id="tickerTrack"><span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span><span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span></div></div>
 <nav class="topbar">
   <div class="nav-in">
     <div class="brand">
@@ -24,8 +36,9 @@
       <button data-view="home" class="active">Home</button>
       <button data-view="account">My Account</button>
       <button data-view="wallet">XP Wallet</button>
-      <button data-view="trading">Trading</button>
+      <button data-view="trading">Trade XP</button>
       <button data-view="wheel">Lucky Wheel</button>
+      <button data-view="codebreaker">Code Breaker</button>
       <button data-view="referral">Referral</button>
       <button data-view="withdraw">Withdraw</button>
       <button data-view="verify">Verify</button>
@@ -37,17 +50,20 @@
 
   <div id="msg" class="notice" style="display:none"></div>
 
-  <!-- HOME -->
+  <!-- HOME / LANDING -->
   <section class="view active" id="view-home">
-    <div class="grid">
+    <div class="hero-grid">
       <div class="card hero-card">
-        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15.5 9.2c-.7-1-2-1.5-3.5-1.5-2 0-3.4 1-3.4 2.3 0 3 7 1.6 7 4.4 0 1.3-1.5 2.2-3.6 2.2-1.6 0-3-.6-3.8-1.6"/></svg></div>
-        <h2>Welcome to <span class="hl">Expense Investment</span></h2>
-        <p>1 XP = 1 yuan (live rate) + 25. <span class="muted">Prices update live; if a source is unreachable the last saved price is shown and marked.</span></p>
-        <div class="kv"><span>XP price</span><b class="xp" id="homeXpPrice">—</b></div>
-        <div class="kv"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
-        <div class="kv"><span>Gold (USD / oz)</span><b id="homeGold">—</b></div>
-        <div class="kv"><span>Gold (XP / gram)</span><b id="homeGoldXp">—</b></div>
+        <p class="kicker">XP TOKEN NETWORK • LIVE PRICES</p>
+        <h2>Grow Your XP.<br>Trade Smart. <span class="hl">Earn Real Rewards.</span></h2>
+        <p>Turn your XP into profit — trade XP with leverage at live prices, spin the Lucky Wheel, crack the Code Breaker, and earn 10 XP for every friend who joins with your code.</p>
+        <canvas class="hero-chart" id="heroChart" width="640" height="200"></canvas>
+        <p class="muted">Live XP candles, sampled by this server — watch the market climb.</p>
+        <div class="stats-strip">
+          <div class="stat"><span>1 XP</span><b class="xp" id="homeXpPrice">—</b></div>
+          <div class="stat"><span>1 XP (USD)</span><b id="homeXpUsd">—</b></div>
+          <div class="stat"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
+        </div>
         <p class="muted" id="priceNote"></p>
       </div>
       <div class="card" id="authCard">
@@ -94,17 +110,38 @@
         <h3>Your balances</h3>
         <div class="kv"><span>ATM</span><b class="xp" id="homeAtm">—</b></div>
         <div class="kv"><span>Cash</span><b class="xp" id="homeCash">—</b></div>
-        <div class="kv"><span>Gold held</span><b id="homeGoldHeld">—</b></div>
         <div class="kv"><span>Account</span><b id="homeStatus">—</b></div>
       </div>
       <div class="card">
         <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></div>
         <h3>How it works</h3>
         <p>• Active tokens sit in <b>ATM</b>. Referral bonus arrives in <b>Cash</b>.</p>
-        <p>• Withdraw is always from <b>Cash</b>, minimum <b>30 XP</b>.</p>
+        <p>• Withdraw is always from <b>Cash</b>, minimum <b>30 XP</b> — payout goes to your USDT / dollar wallet at the live dollar rate, fee 0.2 XP.</p>
         <p>• ATM → Cash is free when Cash holds 30 XP or you have 3 verified referrals — otherwise a one-time 15 XP fee unlocks it.</p>
         <p>• Every transfer lands in the receiver's <b>ATM</b>.</p>
-        <p>• Trade Gold vs XP, spin the Lucky Wheel, and invite with your referral code — 10 XP per verified referral.</p>
+        <p>• Trade XP with leverage (LONG / SHORT up to 50x) with live profit and loss, spin the Lucky Wheel (10x), and crack the Code Breaker (up to 5x).</p>
+        <p>• Invite with your referral code — <b>10 XP</b> per verified referral. At 15 verified referrals your account life ends: bonus plus your own investment back is paid.</p>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card">
+        <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.6l6.8-4.2M8.6 13.4l6.8 4.2"/></svg></div>
+        <h3>Share Expense Investment</h3>
+        <p class="muted">Share the site with friends — when they register with your referral code, you earn <b>10 XP</b> in Cash.</p>
+        <div class="btn-row">
+          <a class="btn teal" id="shareWa" target="_blank" rel="noopener" href="https://wa.me/?text=Join%20Expense%20Investment%20%E2%80%94%20trade%20XP%20with%20leverage%2C%20win%20up%20to%2010x%20on%20the%20Lucky%20Wheel%20and%20earn%2010%20XP%20per%20referral.%20https%3A%2F%2Fexpense-investment.vercel.app%2F">WhatsApp</a>
+          <a class="btn" id="shareFb" target="_blank" rel="noopener" href="https://www.facebook.com/sharer/sharer.php?u=https%3A%2F%2Fexpense-investment.vercel.app%2F">Facebook</a>
+          <button class="btn gold" id="copyLinkBtn">Copy my referral link</button>
+        </div>
+        <p class="muted" id="shareRefLine">Login to get your personal referral code.</p>
+      </div>
+      <div class="card">
+        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
+        <h3>Why Expense Investment</h3>
+        <p>• <b>Live prices</b> — the XP price updates with the real market.</p>
+        <p>• <b>Real trading</b> — XP terminal with leverage, TP / SL and live P/L on every position.</p>
+        <p>• <b>Fast games</b> — Lucky Wheel pays 10x, Code Breaker pays up to 5x.</p>
+        <p>• <b>Withdrawals to your wallet</b> — paid in dollars at the live rate, fee only 0.2 XP.</p>
       </div>
     </div>
   </section>
@@ -190,28 +227,64 @@
     </div>
   </section>
 
-  <!-- TRADING -->
+  <!-- TRADING / TRADE XP TERMINAL -->
   <section class="view" id="view-trading">
     <div class="grid">
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
-        <h2>Gold vs XP Trading</h2>
-        <div class="kv"><span>Gold spot (USD / oz)</span><b id="tGold">—</b></div>
-        <div class="kv"><span>Price (XP / gram)</span><b class="xp" id="tXpGram">—</b></div>
-        <div class="kv"><span>Your gold</span><b id="tHeld">—</b></div>
-        <p class="muted" id="tNote">Candles are built from live spot prices sampled by this server; history grows over time.</p>
-        <canvas class="chart" id="goldChart" width="600" height="180"></canvas>
+        <h2>Trade XP</h2>
+        <div class="kv"><span>XP price (PKR)</span><b class="xp" id="tXpPrice">—</b></div>
+        <div class="kv"><span>XP price (USD)</span><b id="tXpUsd">—</b></div>
+        <div class="kv"><span>Available ATM</span><b class="xp" id="tAtm">—</b></div>
+        <div class="btn-row" id="tfRow" style="margin-top:12px">
+          <button class="btn ghost tf-btn active" data-tf="15m">15m</button>
+          <button class="btn ghost tf-btn" data-tf="1h">1h</button>
+          <button class="btn ghost tf-btn" data-tf="1d">1d</button>
+          <button class="btn ghost tf-btn" data-chart="candle">Candles</button>
+          <button class="btn ghost tf-btn" data-chart="line">Line</button>
+          <button class="btn ghost tf-btn" data-ma="on">MA</button>
+        </div>
+        <p class="muted" id="tNote">Candles are built from the XP price sampled by this server; history grows over time.</p>
+        <canvas class="chart" id="xpChart" width="600" height="220"></canvas>
       </div>
       <div class="card">
-        <h3>Buy gold</h3>
-        <label>Grams (min 0.1)</label>
-        <input id="buyGrams" type="number" min="0.1" step="0.1" placeholder="1">
-        <button class="btn" id="buyGoldBtn">Buy gold with XP</button>
-        <h3 style="margin-top:20px">Sell gold</h3>
-        <label>Grams (min 0.1)</label>
-        <input id="sellGrams" type="number" min="0.1" step="0.1" placeholder="1">
-        <button class="btn gold" id="sellGoldBtn">Sell gold for XP</button>
-        <p class="muted">Trading is real: profit and loss change your balance with the live price.</p>
+        <h3>Open a position</h3>
+        <div class="btn-row">
+          <button class="btn" id="dirLongBtn">LONG ▲</button>
+          <button class="btn red" id="dirShortBtn">SHORT ▼</button>
+        </div>
+        <label>Margin (XP, min 2)</label>
+        <input id="posMargin" type="number" min="2" step="1" placeholder="10">
+        <label>Leverage</label>
+        <div class="btn-row" id="levRow">
+          <button class="btn ghost lev-btn" data-lev="1">1x</button>
+          <button class="btn ghost lev-btn" data-lev="5">5x</button>
+          <button class="btn ghost lev-btn active" data-lev="10">10x</button>
+          <button class="btn ghost lev-btn" data-lev="20">20x</button>
+          <button class="btn ghost lev-btn" data-lev="50">50x</button>
+        </div>
+        <label>Margin mode</label>
+        <div class="btn-row">
+          <button class="btn ghost mm-btn active" data-mm="isolated">Isolated</button>
+          <button class="btn ghost mm-btn" data-mm="cross">Cross</button>
+        </div>
+        <p class="muted" id="posPreview">Notional: —</p>
+        <label>Take-Profit price (PKR, optional)</label>
+        <input id="posTp" type="number" min="0" step="0.01" placeholder="Above entry for LONG">
+        <label>Stop-Loss price (PKR, optional)</label>
+        <input id="posSl" type="number" min="0" step="0.01" placeholder="Below entry for LONG">
+        <button class="btn gold" id="posOpenBtn">Open LONG 10x</button>
+        <p class="muted">Perpetual-style: no expiry — close manually, or TP / SL / liquidation closes it. Liquidation (Isolated) loses the margin; Cross can also wipe the ATM balance backing it. TP / SL are checked when the site is polled, not by a 24/7 engine.</p>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card">
+        <h3>Open positions</h3>
+        <div id="posList"><p class="muted">Login to see your positions.</p></div>
+      </div>
+      <div class="card">
+        <h3>Trade history</h3>
+        <ul class="list" id="posHistory"><li class="muted">No trades yet.</li></ul>
       </div>
     </div>
   </section>
@@ -232,6 +305,32 @@
       <div class="card">
         <h3>Your recent spins</h3>
         <ul class="list" id="spinList"><li class="muted">No spins yet.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- CODE BREAKER -->
+  <section class="view" id="view-codebreaker">
+    <div class="grid">
+      <div class="card">
+        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg></div>
+        <h2>Code Breaker</h2>
+        <p class="muted">A secret <b>4-digit code</b> is set by the server. Guess it in <b>8 tries</b> — after each guess you are told how many digits are right in the right place (<b>exact</b>) and how many are right in the wrong place (<b>partial</b>). Solve it and win a bonus: <b>5x</b> in 4 tries or less, <b>3x</b> in 5–6 tries, <b>2x</b> in 7–8 tries. Fail in 8 tries and the stake is lost. Minimum stake 2 XP.</p>
+        <label>Stake (XP, min 2)</label>
+        <input id="cbStake" type="number" min="2" step="1" placeholder="2">
+        <button class="btn gold" id="cbStartBtn">Start a game</button>
+        <div id="cbPlay" style="display:none;margin-top:14px">
+          <div class="kv"><span>Attempts left</span><b id="cbLeft">8</b></div>
+          <label>Your guess (4 digits)</label>
+          <input id="cbGuess" type="text" inputmode="numeric" maxlength="4" placeholder="0000">
+          <button class="btn" id="cbGuessBtn">Guess</button>
+          <div class="wheel-result" id="cbResult"></div>
+          <ul class="list" id="cbGuesses"></ul>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Your recent games</h3>
+        <ul class="list" id="cbGames"><li class="muted">No games yet.</li></ul>
       </div>
     </div>
   </section>
@@ -262,20 +361,14 @@
       <div class="card">
         <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg></div>
         <h2>Withdraw</h2>
-        <p class="muted">Withdraw is always from Cash, minimum 30 XP. Direct ATM withdrawal carries a $15 fee.</p>
-        <label>Saved payout account</label>
-        <select id="wdSaved"><option value="">Use a new account number below</option></select>
-        <label>Method</label>
-        <select id="wdMethod">
-          <option value="jazzcash">JazzCash</option>
-          <option value="easypaisa">Easypaisa</option>
-          <option value="sadapay">SadaPay</option>
-          <option value="bank">Bank</option>
-        </select>
-        <label>Account number</label>
-        <input id="wdNumber" type="text" placeholder="JazzCash / Easypaisa / SadaPay number or bank account">
+        <p class="muted">Withdraw is always from Cash, minimum 30 XP. Payout goes to your USDT / dollar wallet address at the live dollar rate. Fee: <b>0.2 XP</b> per withdrawal. Direct ATM withdrawal carries a $15 fee.</p>
+        <label>Saved wallet address</label>
+        <select id="wdSaved"><option value="">Use a new wallet address below</option></select>
+        <label>Wallet address (USDT / dollar wallet)</label>
+        <input id="wdNumber" type="text" placeholder="Wallet address (e.g. T… or 0x…)">
         <label>Amount (XP, min 30)</label>
         <input id="wdAmount" type="number" min="30" step="1" placeholder="30">
+        <p class="muted">Fee: 0.2 XP — you are paid the dollar value of the net XP.</p>
         <label>Your PIN</label>
         <input id="wdPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn" id="wdBtn">Withdraw</button>
@@ -285,17 +378,10 @@
           <input id="wdOtp" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
           <button class="btn gold" id="wdOtpBtn">Confirm withdrawal</button>
         </div>
-        <h3 style="margin-top:20px">Save a payout account</h3>
-        <p class="muted">Saving an account needs your PIN — that confirms this is your account.</p>
-        <label>Method</label>
-        <select id="paMethod">
-          <option value="jazzcash">JazzCash</option>
-          <option value="easypaisa">Easypaisa</option>
-          <option value="sadapay">SadaPay</option>
-          <option value="bank">Bank</option>
-        </select>
-        <label>Account number</label>
-        <input id="paNumber" type="text" placeholder="JazzCash / Easypaisa / SadaPay number or bank account">
+        <h3 style="margin-top:20px">Save a wallet address</h3>
+        <p class="muted">Saving an address needs your PIN — that confirms this is your address.</p>
+        <label>Wallet address (USDT / dollar wallet)</label>
+        <input id="paNumber" type="text" placeholder="Wallet address (e.g. T… or 0x…)">
         <label>Your PIN</label>
         <input id="paPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn teal" id="paBtn">Save payout account</button>
@@ -350,7 +436,7 @@
           <p class="muted" id="ownerPinNote"></p>
         </div>
         <div id="ownerBody" style="display:none">
-          <div class="notice">Real-system note: withdrawal OTPs are delivered to the owner's JazzCash mobile number by SMS. This build has no SMS gateway, so each request's code is shown in the Pending Withdrawals card below — tap the code once to approve and send. That tap is the one-click approval.</div>
+          <div class="notice">Withdrawals: tap <b>Approve &amp; Send</b> once on a pending request to send it. The amount is debited from the member's Cash and the receipt (method, number, amount, time) is recorded.</div>
           <div class="kv"><span>Accounts</span><b id="oAccounts">—</b></div>
           <div class="kv"><span>Verified</span><b id="oVerified">—</b></div>
           <div class="kv"><span>Total ATM (XP)</span><b id="oAtm">—</b></div>
@@ -372,11 +458,11 @@
         <h3>Today's withdrawals</h3>
         <div class="kv"><span>Sent today</span><b id="oTodaySent">—</b></div>
         <div class="kv"><span>Total XP sent today</span><b id="oTodayXp">—</b></div>
-        <div class="kv"><span>Total PKR sent today</span><b id="oTodayPkr">—</b></div>
+        <div class="kv"><span>Total USD sent today</span><b id="oTodayUsd">—</b></div>
         <div class="kv"><span>Pending today</span><b id="oTodayPend">—</b></div>
       </div>
       <div class="card">
-        <h3>Pending withdrawals — tap a code to approve &amp; send</h3>
+        <h3>Pending withdrawals</h3>
         <div id="ownerWithdrawals"></div>
       </div>
       <div class="card">
@@ -420,7 +506,7 @@
     </div>
   </section>
 
-  <footer>Expense Investment — XP Token Network. 1 XP = 1 yuan (live) + 25.</footer>
+  <footer>Expense Investment — XP Token Network.</footer>
 </div>
 <script src="/app.js"></script>
 </body>

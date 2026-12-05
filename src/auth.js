@@ -58,8 +58,11 @@ async function createSession(pool, accountId, kind, days = 30) {
 
 async function lookupSession(pool, token, kind) {
   if (!token) return null;
+  // Select session columns explicitly (never s.*): both tables have an
+  // `id` column, and `SELECT s.*, a.*` resolves the duplicate differently
+  // on Postgres vs pg-mem — req.account.id must always be the ACCOUNT id.
   const r = await pool.query(
-    `SELECT s.*, a.* FROM sessions s
+    `SELECT s.token, s.kind, s.expires_at, s.created_at, s.account_id, a.* FROM sessions s
      LEFT JOIN accounts a ON a.id = s.account_id
      WHERE s.token = $1 AND s.kind = $2 AND s.expires_at > now()`,
     [token, kind]

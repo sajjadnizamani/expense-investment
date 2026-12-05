@@ -363,7 +363,42 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 
 @keyframes slide { to { background-position: 200% 0; } }
 
+/* ---------- landing hero ---------- */
+.hero-grid { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; align-items: stretch; }
+.hero-grid .hero-card { display: flex; flex-direction: column; }
+.kicker {
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .14em;
+  color: #ffe066;
+  margin: 0 0 6px;
+}
+.hero-card .stats-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.hero-card .stat {
+  background: rgba(255, 255, 255, .16);
+  border: 1.5px solid rgba(255, 255, 255, .28);
+  border-radius: 14px;
+  padding: 10px 12px;
+}
+.hero-card .stat span { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #d8f5e6; }
+.hero-card .stat b { display: block; font-size: 17px; margin-top: 3px; color: #fff; }
+.hero-card .stat b.xp { color: #ffe066; }
+canvas.hero-chart { width: 100%; height: 200px; display: block; background: #07182b; border-radius: 14px; margin-top: 14px; }
+.tf-btn.active {
+  background: linear-gradient(135deg, var(--green), var(--teal));
+  color: #fff;
+  box-shadow: 0 6px 14px rgba(0, 168, 98, .35);
+}
+.pnl-pos { color: var(--green-d); }
+.pnl-neg { color: var(--red); }
+
 @media (max-width: 900px) {
+  .hero-grid { grid-template-columns: 1fr; }
   .nav-in { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 8px; padding: 10px 12px; }
   .brand { margin-right: 0; }
   .brand small { display: none; }
@@ -380,3 +415,15 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
 }
+
+/* Status badge — verified-badge style: small circle + tick, shown right
+   next to the profile name. Verified = grey outline, no fill; Active =
+   green fill, white tick; Withdraw = blue fill, white tick. */
+.vbadge { display:inline-flex; width:18px; height:18px; vertical-align:-3px; margin-left:4px; }
+.vbadge svg { width:18px; height:18px; }
+.vbadge svg circle { fill:none; stroke:#9aa7b4; stroke-width:2.2; }
+.vbadge svg path { fill:none; stroke:#9aa7b4; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
+.vbadge.active svg circle { fill:var(--green); stroke:var(--green); }
+.vbadge.active svg path { stroke:#fff; }
+.vbadge.withdraw svg circle { fill:var(--blue); stroke:var(--blue); }
+.vbadge.withdraw svg path { stroke:#fff; }

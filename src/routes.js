@@ -6,19 +6,31 @@
 //  - ATM -> Cash is free when Cash holds >= 30 XP or the account has >= 3
 //    verified direct referrals; otherwise a ONE-TIME 15 XP fee unlocks it.
 //  - Direct ATM withdrawal carries a $15 fee (handled in the owner panel).
-//  - Transfers land in the receiver's ATM. Gold vs XP trading is real P/L.
+//  - Transfers land in the receiver's ATM. XP trading: LONG / SHORT
+//    with leverage, TP / SL, isolated or cross margin.
 //  - Lucky Wheel: bet min 2 XP, pick 0-9, 10x when the pin lands on it.
 //  - 15 verified direct referrals ends the account life (milestone payout).
 const express = require('express');
-const { getPool, withTx, num } = require('./db');
-const { getXpPrice, getGoldMarket, round2 } = require('./prices');
+const { getPool, withTx, num, statusTagFor } = require('./db');
+const { getXpPrice, getUsdPkr, getXpCandles, round2 } = require('./prices');
 const auth = require('./auth');
 const mailer = require('./mailer');
 
 const PIN_RE = /^\d{4,8}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PIN_TRIES = 5;
-const WITHDRAW_METHODS = ['jazzcash', 'easypaisa', 'sadapay', 'bank'];
+// Withdrawals pay out ONLY to a standard wallet address (USDT / dollar
+// wallet) — no JazzCash / Easypaisa / SadaPay / bank any more (changed
+// 2026-12-06). Buy XP purchases still accept JazzCash / Easypaisa / bank.
+const WITHDRAW_METHODS = ['wallet'];
+
+// A wallet address: TRC20 (T + 33 chars), ERC20 (0x + 40 hex) or any
+// 26-64 character alphanumeric address. Loose on purpose — it only has
+// to catch typos, not validate a specific chain.
+function isWalletAddress(addr) {
+  const clean = String(addr || '').trim().replace(/^0x/i, '');
+  return /^[A-Za-z0-9]{26,64}$/.test(clean);
+}
 
 // Email a verification code when the member chose the email channel.
 // Never throws and never blocks the caller: if SMTP is not configured
@@ -150,18 +162,20 @@ function router() {
   r.get('/token-price', async (req, res) => {
     try {
       const xp = await getXpPrice(pool);
-      res.json({ ok: true, ...xp });
+      const usdPkr = await getUsdPkr(pool);
+      res.json({ ok: true, ...xp, usdPkr });
     } catch (e) {
       res.status(500).json({ ok: false, error: 'price_unavailable' });
     }
   });
 
-  r.get('/gold-market', async (req, res) => {
+  r.get('/xp-candles', async (req, res) => {
     try {
-      const m = await getGoldMarket(pool);
-      res.json({ ok: true, ...m });
+      const xp = await getXpPrice(pool);
+      const c = await getXpCandles(pool, req.query.timeframe);
+      res.json({ ok: true, ...c, currentPricePkr: xp.xpPkr, usdPkr: await getUsdPkr(pool), stale: xp.stale });
     } catch (e) {
-      res.status(500).json({ ok: false, error: 'gold_unavailable' });
+      res.status(500).json({ ok: false, error: 'price_unavailable' });
     }
   });
 
@@ -327,9 +341,16 @@ function router() {
       const refs = await verifiedReferrals(pool, a.id);
       const xp = await getXpPrice(pool);
       const verifiedCount = refs.filter((x) => x.verified).length;
+      // Own status tag (blue withdraw > green active > colourless verified).
+      const pend = await pool.query(
+        `SELECT 1 FROM withdrawals WHERE account_id = $1
+         AND status IN ('pending','awaiting_member_otp') LIMIT 1`,
+        [a.id]
+      );
       res.json({
         ok: true,
         account: publicAccount(a),
+        statusTag: statusTagFor(a, pend.rows.length > 0),
         referrals: refs.map((x) => ({ id: x.id, name: x.name, verified: x.verified, createdAt: x.created_at })),
         verifiedReferrals: verifiedCount,
         milestoneProgress: Math.min(verifiedCount, 15) + '/15',
@@ -394,14 +415,14 @@ function router() {
     }
   });
 
-  // ---------- saved payout accounts (withdrawal destinations) ----------
-  // Saving an account requires the member PIN, checked server-side — that
-  // PIN check IS the ownership confirmation ("yes, this is my account").
+  // ---------- saved wallet addresses (withdrawal destinations) ----------
+  // Saving an address requires the member PIN, checked server-side — that
+  // PIN check IS the ownership confirmation ("yes, this is my address").
   r.post('/payout-accounts', needMember, async (req, res) => {
     const method = String(req.body.method || '').toLowerCase();
     const number = String(req.body.number || '').trim();
     if (!WITHDRAW_METHODS.includes(method)) return bad(res, 400, 'method_invalid');
-    if (number.length < 10 || number.length > 20) return bad(res, 400, 'account_number_invalid');
+    if (!isWalletAddress(number)) return bad(res, 400, 'wallet_address_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       const pinCheck = await checkMoneyPin(pool, req, a);
@@ -557,66 +578,227 @@ function router() {
     res.json({ ok: true, purchases: rows.rows });
   });
 
-  // ---------- gold trading ----------
-  r.post('/buy-gold', needMember, async (req, res) => {
-    const grams = num(req.body.grams);
-    if (!grams || grams < 0.1) return bad(res, 400, 'min_01_gram');
+  // ---------- XP trading terminal (LONG / SHORT, leveraged) ----------
+  // The asset is XP only. Positions are perpetual-style (no expiry): the
+  // member closes manually, or TP / SL / liquidation closes them.
+  // TP / SL / liquidation are evaluated WITHOUT a background worker: every
+  // GET /api/positions (and every close) re-evaluates all open positions
+  // against the current live price. The frontend polls positions every
+  // 30s while the trading tab is open, so closes happen within ~30s while
+  // the site is in use — not by a 24/7 engine (see README.md).
+  const POSITION_LEVERAGES = [1, 5, 10, 20, 50];
+
+  // P/L for one open position at the given current price (PKR per XP).
+  // notionalPkr = margin_XP x entryPrice x leverage.
+  // LONG gains on a rise, SHORT gains on a fall.
+  function positionPnl(pos, currentPrice) {
+    const marginXp = num(pos.margin_xp);
+    const entry = num(pos.entry_price_pkr);
+    const notionalPkr = marginXp * entry * pos.leverage;
+    const move = (currentPrice - entry) / entry;
+    const signedMove = pos.direction === 'long' ? move : -move;
+    const pnlPkr = round2(signedMove * notionalPkr);
+    const pnlXp = round2(pnlPkr / currentPrice);
+    const marginPkr = marginXp * entry;
+    return { pnlPkr, pnlXp, pnlPct: marginPkr ? round2((pnlPkr / marginPkr) * 100) : 0, notionalPkr: round2(notionalPkr), marginPkr: round2(marginPkr) };
+  }
+
+  // Liquidation price: the price at which the loss equals the backing.
+  // Isolated: backing = staked margin only. Cross: backing = staked
+  // margin + available ATM balance (valued at the current price).
+  function liquidationPrice(pos, atmXp, currentPrice) {
+    const entry = num(pos.entry_price_pkr);
+    const marginXp = num(pos.margin_xp);
+    const backingXp = pos.margin_mode === 'cross' ? marginXp + num(atmXp) : marginXp;
+    const movePct = backingXp / (marginXp * pos.leverage);
+    return pos.direction === 'long'
+      ? round2(entry * (1 - movePct))
+      : round2(entry * (1 + movePct));
+  }
+
+  // Close one open position inside the caller's transaction at the given
+  // price. reason: 'manual' | 'tp' | 'sl' | 'liquidation'. For TP / SL /
+  // manual the member gets margin + P/L back; on liquidation the margin
+  // is lost (cross: the available ATM balance backing it is lost too).
+  async function closePositionTx(c, pos, account, currentPrice, reason) {
+    const { pnlPkr, pnlXp } = positionPnl(pos, currentPrice);
+    const marginXp = num(pos.margin_xp);
+    let creditXp = 0;
+    let finalPnlXp = pnlXp;
+    if (reason === 'liquidation') {
+      // Loss is capped at the backing: isolated loses the margin only;
+      // cross loses the margin + the ATM balance that backed it.
+      finalPnlXp = pos.margin_mode === 'cross'
+        ? -round2(marginXp + num(account.atm_xp))
+        : -marginXp;
+      creditXp = 0;
+    } else {
+      creditXp = round2(marginXp + pnlXp);
+    }
+    const atmAfter = round2(num(account.atm_xp) + creditXp);
+    const crossWiped = reason === 'liquidation' && pos.margin_mode === 'cross';
+    if (crossWiped) {
+      await c.query('UPDATE accounts SET atm_xp = 0 WHERE id = $1', [account.id]);
+    } else if (creditXp !== 0) {
+      await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, account.id]);
+    }
+    await c.query(
+      `UPDATE positions SET status = 'closed', closed_at = now(), close_reason = $1, pnl_xp = $2 WHERE id = $3`,
+      [reason, finalPnlXp, pos.id]
+    );
+    const note = 'Closed ' + pos.direction.toUpperCase() + ' ' + pos.leverage + 'x (' + reason + ') — P/L ' + finalPnlXp + ' XP';
+    await ledger(c, account.id, reason === 'liquidation' ? 'position_liquidated' : 'position_close',
+      creditXp, 'atm', crossWiped ? 0 : atmAfter, note, 'position', pos.id);
+    return { pnlXp: finalPnlXp, pnlPkr, creditXp, atmAfter: crossWiped ? 0 : atmAfter };
+  }
+
+  // Evaluate all open positions of one account against the current price
+  // and close any that hit TP / SL / liquidation. Runs inside one
+  // transaction; returns the closed positions with their reasons.
+  async function evaluatePositions(pool, accountId, currentPrice) {
+    if (!currentPrice) return [];
+    const closed = [];
+    await withTx(async (c) => {
+      const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [accountId]);
+      if (!acc.rows.length) return;
+      const a = acc.rows[0];
+      const open = await c.query(
+        "SELECT * FROM positions WHERE account_id = $1 AND status = 'open' ORDER BY opened_at ASC",
+        [accountId]
+      );
+      for (const pos of open.rows) {
+        let reason = null;
+        const { pnlPkr, marginPkr } = positionPnl(pos, currentPrice);
+        const tp = pos.tp_price_pkr ? num(pos.tp_price_pkr) : null;
+        const sl = pos.sl_price_pkr ? num(pos.sl_price_pkr) : null;
+        if (tp !== null && ((pos.direction === 'long' && currentPrice >= tp) || (pos.direction === 'short' && currentPrice <= tp))) reason = 'tp';
+        else if (sl !== null && ((pos.direction === 'long' && currentPrice <= sl) || (pos.direction === 'short' && currentPrice >= sl))) reason = 'sl';
+        else {
+          // Liquidation: loss equals the backing (isolated: margin only;
+          // cross: margin + available ATM balance, valued now).
+          const backingPkr = pos.margin_mode === 'cross'
+            ? marginPkr + round2(num(a.atm_xp) * currentPrice)
+            : marginPkr;
+          if (pnlPkr <= -backingPkr) reason = 'liquidation';
+        }
+        if (reason) {
+          const out = await closePositionTx(c, pos, a, currentPrice, reason);
+          closed.push({ id: pos.id, reason, ...out });
+          a.atm_xp = out.atmAfter;
+        }
+      }
+    });
+    return closed;
+  }
+
+  r.post('/positions/open', needMember, async (req, res) => {
+    const direction = String(req.body.direction || '').toLowerCase();
+    const marginXp = round2(num(req.body.marginXp));
+    const leverage = parseInt(req.body.leverage, 10);
+    const marginMode = String(req.body.marginMode || 'isolated').toLowerCase();
+    const tp = req.body.tp === null || req.body.tp === undefined || req.body.tp === '' ? null : round2(num(req.body.tp));
+    const sl = req.body.sl === null || req.body.sl === undefined || req.body.sl === '' ? null : round2(num(req.body.sl));
+    if (!['long', 'short'].includes(direction)) return bad(res, 400, 'direction_invalid');
+    if (!marginXp || marginXp < 2) return bad(res, 400, 'min_margin_2');
+    if (!POSITION_LEVERAGES.includes(leverage)) return bad(res, 400, 'leverage_invalid');
+    if (!['isolated', 'cross'].includes(marginMode)) return bad(res, 400, 'margin_mode_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
-      const m = await getGoldMarket(pool);
-      if (!m.xpPerGram) return bad(res, 503, 'price_unavailable');
-      const cost = round2(grams * m.xpPerGram);
-      const total = round2(num(a.atm_xp) + num(a.cash_xp));
-      if (total < cost) return bad(res, 400, 'insufficient_xp');
+      if (num(a.atm_xp) < marginXp) return bad(res, 400, 'insufficient_atm');
+      const xp = await getXpPrice(pool);
+      if (!xp.xpPkr) return bad(res, 503, 'price_unavailable');
+      const entry = xp.xpPkr;
+      // TP / SL must be on the correct side of the entry price.
+      if (tp !== null && ((direction === 'long' && tp <= entry) || (direction === 'short' && tp >= entry))) return bad(res, 400, 'tp_sl_invalid');
+      if (sl !== null && ((direction === 'long' && sl >= entry) || (direction === 'short' && sl <= entry))) return bad(res, 400, 'tp_sl_invalid');
       const out = await withTx(async (c) => {
-        const fromAtm = Math.min(num(a.atm_xp), cost);
-        const fromCash = round2(cost - fromAtm);
-        const atmAfter = round2(num(a.atm_xp) - fromAtm);
-        const cashAfter = round2(num(a.cash_xp) - fromCash);
-        const goldAfter = round2(num(a.gold_grams) + grams);
-        await c.query('UPDATE accounts SET atm_xp = $1, cash_xp = $2, gold_grams = $3 WHERE id = $4', [atmAfter, cashAfter, goldAfter, a.id]);
-        await ledger(c, a.id, 'trade_buy', -cost, 'atm', atmAfter, 'Bought ' + grams + ' g gold @ ' + m.xpPerGram + ' XP/g', 'trade', null);
-        await c.query(
-          'INSERT INTO trades (account_id, side, grams, price_per_gram_xp, total_xp) VALUES ($1,\'buy\',$2,$3,$4)',
-          [a.id, grams, m.xpPerGram, cost]
+        const atmAfter = round2(num(a.atm_xp) - marginXp);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, a.id]);
+        await ledger(c, a.id, 'position_open', -marginXp, 'atm', atmAfter,
+          'Opened ' + direction.toUpperCase() + ' ' + leverage + 'x, margin ' + marginXp + ' XP @ ' + entry + ' PKR', 'position', null);
+        const ins = await c.query(
+          `INSERT INTO positions (account_id, direction, margin_xp, leverage, margin_mode, entry_price_pkr, tp_price_pkr, sl_price_pkr)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+          [a.id, direction, marginXp, leverage, marginMode, entry, tp, sl]
         );
-        return { cost, xpPerGram: m.xpPerGram, atmAfter, cashAfter, goldAfter };
+        return { positionId: ins.rows[0].id, atmAfter };
       });
-      res.json({ ok: true, ...out });
+      res.json({ ok: true, ...out, direction, marginXp, leverage, marginMode, entryPricePkr: entry, tpPricePkr: tp, slPricePkr: sl, status: 'open' });
     } catch (e) {
-      console.error('buy-gold error', e.message);
+      console.error('position open error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
 
-  r.post('/sell-gold', needMember, async (req, res) => {
-    const grams = num(req.body.grams);
-    if (!grams || grams < 0.1) return bad(res, 400, 'min_01_gram');
+  r.post('/positions/close', needMember, async (req, res) => {
+    const positionId = parseInt(req.body.positionId, 10);
+    if (!positionId) return bad(res, 400, 'position_required');
     try {
-      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
-      if (a.status !== 'active') return bad(res, 403, 'account_not_active');
-      if (num(a.gold_grams) < grams) return bad(res, 400, 'insufficient_gold');
-      const m = await getGoldMarket(pool);
-      if (!m.xpPerGram) return bad(res, 503, 'price_unavailable');
-      const proceeds = round2(grams * m.xpPerGram);
+      const xp = await getXpPrice(pool);
+      if (!xp.xpPkr) return bad(res, 503, 'price_unavailable');
+      // Evaluate first: TP / SL / liquidation may already have closed it.
+      await evaluatePositions(pool, req.account.id, xp.xpPkr);
       const out = await withTx(async (c) => {
-        const atmAfter = round2(num(a.atm_xp) + proceeds);
-        const goldAfter = round2(num(a.gold_grams) - grams);
-        await c.query('UPDATE accounts SET atm_xp = $1, gold_grams = $2 WHERE id = $3', [atmAfter, goldAfter, a.id]);
-        await ledger(c, a.id, 'trade_sell', proceeds, 'atm', atmAfter, 'Sold ' + grams + ' g gold @ ' + m.xpPerGram + ' XP/g', 'trade', null);
-        await c.query(
-          'INSERT INTO trades (account_id, side, grams, price_per_gram_xp, total_xp) VALUES ($1,\'sell\',$2,$3,$4)',
-          [a.id, grams, m.xpPerGram, proceeds]
-        );
-        return { proceeds, xpPerGram: m.xpPerGram, atmAfter, goldAfter };
+        const g = await c.query('SELECT * FROM positions WHERE id = $1 AND account_id = $2', [positionId, req.account.id]);
+        if (!g.rows.length) throw Object.assign(new Error('position_not_found'), { code: 'position_not_found' });
+        const pos = g.rows[0];
+        if (pos.status !== 'open') {
+          return { alreadyClosed: true, status: pos.status, closeReason: pos.close_reason, pnlXp: num(pos.pnl_xp) };
+        }
+        const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [req.account.id]);
+        const r2 = await closePositionTx(c, pos, acc.rows[0], xp.xpPkr, 'manual');
+        return { alreadyClosed: false, ...r2 };
       });
-      res.json({ ok: true, ...out });
+      res.json({ ok: true, positionId, ...out });
     } catch (e) {
-      console.error('sell-gold error', e.message);
+      if (e.code) return bad(res, 400, e.code);
+      console.error('position close error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
+
+  r.get('/positions', needMember, async (req, res) => {
+    try {
+      const xp = await getXpPrice(pool);
+      const current = xp.xpPkr;
+      if (current) await evaluatePositions(pool, req.account.id, current);
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      const open = await pool.query(
+        "SELECT * FROM positions WHERE account_id = $1 AND status = 'open' ORDER BY opened_at ASC",
+        [req.account.id]
+      );
+      const closed = await pool.query(
+        "SELECT * FROM positions WHERE account_id = $1 AND status = 'closed' ORDER BY closed_at DESC LIMIT 20",
+        [req.account.id]
+      );
+      const pub = (pos) => {
+        const base = {
+          id: pos.id, direction: pos.direction, marginXp: num(pos.margin_xp),
+          leverage: pos.leverage, marginMode: pos.margin_mode,
+          entryPricePkr: num(pos.entry_price_pkr),
+          tpPricePkr: pos.tp_price_pkr ? num(pos.tp_price_pkr) : null,
+          slPricePkr: pos.sl_price_pkr ? num(pos.sl_price_pkr) : null,
+          status: pos.status, openedAt: pos.opened_at,
+          closedAt: pos.closed_at, closeReason: pos.close_reason,
+          pnlXp: num(pos.pnl_xp),
+        };
+        if (pos.status === 'open' && current) {
+          const p = positionPnl(pos, current);
+          base.currentPricePkr = current;
+          base.pnlPkr = p.pnlPkr; base.pnlXp = p.pnlXp; base.pnlPct = p.pnlPct;
+          base.notionalPkr = p.notionalPkr;
+          base.liquidationPricePkr = liquidationPrice(pos, a.atm_xp, current);
+        }
+        return base;
+      };
+      res.json({ ok: true, currentPricePkr: current, atmXp: num(a.atm_xp), open: open.rows.map(pub), closed: closed.rows.map(pub) });
+    } catch (e) {
+      console.error('positions error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
 
   // ---------- lucky wheel ----------
   r.post('/wheel', needMember, async (req, res) => {
@@ -654,8 +836,148 @@ function router() {
     }
   });
 
+  // ---------- code breaker (logical game: guess the secret 4-digit code) ----------
+  // Mastermind feedback: exact = right digit in the right place; partial =
+  // right digit in the wrong place. Duplicates are counted once each —
+  // exact matches are removed first, then remaining digits are matched.
+  function codeBreakerFeedback(secret, guess) {
+    const s = secret.split('');
+    const g = guess.split('');
+    let exact = 0;
+    const sLeft = [];
+    const gLeft = [];
+    for (let i = 0; i < 4; i++) {
+      if (s[i] === g[i]) exact++;
+      else { sLeft.push(s[i]); gLeft.push(g[i]); }
+    }
+    let partial = 0;
+    for (const d of gLeft) {
+      const j = sLeft.indexOf(d);
+      if (j !== -1) { partial++; sLeft.splice(j, 1); }
+    }
+    return { exact, partial };
+  }
+
+  // Win bonus by attempts used: 1-4 tries = 5x, 5-6 = 3x, 7-8 = 2x.
+  function codeBreakerMultiplier(attemptsUsed) {
+    if (attemptsUsed <= 4) return 5;
+    if (attemptsUsed <= 6) return 3;
+    return 2;
+  }
+
+  // The secret is NEVER in any response while the game is open — only once
+  // it ends (won / lost) is it revealed.
+  function publicGame(g) {
+    const finished = g.status !== 'in_progress';
+    return {
+      id: g.id,
+      stake: num(g.stake_xp),
+      attemptsUsed: g.attempts_used,
+      attemptsLeft: 8 - g.attempts_used,
+      status: g.status,
+      payout: num(g.payout_xp),
+      secret: finished ? g.secret : null,
+      createdAt: g.created_at,
+      resolvedAt: g.resolved_at,
+    };
+  }
+
+  r.post('/codebreaker/start', needMember, async (req, res) => {
+    const stake = Math.floor(num(req.body.stake));
+    if (!stake || stake < 2) return bad(res, 400, 'min_bet_2');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      if (a.status !== 'active') return bad(res, 403, 'account_not_active');
+      const total = round2(num(a.atm_xp) + num(a.cash_xp));
+      if (total < stake) return bad(res, 400, 'insufficient_xp');
+      // Secret: 4 digits, each 0-9, crypto random (leading zeros allowed).
+      const crypto = require('crypto');
+      let secret = '';
+      for (let i = 0; i < 4; i++) secret += String(crypto.randomInt(0, 10));
+      const out = await withTx(async (c) => {
+        const fromAtm = Math.min(num(a.atm_xp), stake);
+        const fromCash = round2(stake - fromAtm);
+        const atmAfter = round2(num(a.atm_xp) - fromAtm);
+        const cashAfter = round2(num(a.cash_xp) - fromCash);
+        await c.query('UPDATE accounts SET atm_xp = $1, cash_xp = $2 WHERE id = $3', [atmAfter, cashAfter, a.id]);
+        await ledger(c, a.id, 'codebreaker_bet', -stake, 'atm', atmAfter, 'Code Breaker stake', 'codebreaker', null);
+        const g = await c.query(
+          'INSERT INTO code_breaker_games (account_id, secret, stake_xp) VALUES ($1,$2,$3) RETURNING id',
+          [a.id, secret, stake]
+        );
+        return { gameId: g.rows[0].id, atmAfter, cashAfter };
+      });
+      res.json({ ok: true, ...out, stake, attemptsLeft: 8 });
+    } catch (e) {
+      console.error('codebreaker start error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.post('/codebreaker/guess', needMember, async (req, res) => {
+    const gameId = parseInt(req.body.gameId, 10);
+    const guess = String(req.body.guess || '').trim();
+    if (!gameId) return bad(res, 400, 'game_required');
+    if (!/^\d{4}$/.test(guess)) return bad(res, 400, 'guess_invalid');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      if (a.status !== 'active') return bad(res, 403, 'account_not_active');
+      const out = await withTx(async (c) => {
+        const g = await c.query(
+          'SELECT * FROM code_breaker_games WHERE id = $1 AND account_id = $2',
+          [gameId, a.id]
+        );
+        if (!g.rows.length) throw Object.assign(new Error('game_not_found'), { code: 'game_not_found' });
+        const game = g.rows[0];
+        if (game.status !== 'in_progress') throw Object.assign(new Error('game_finished'), { code: 'game_finished' });
+        const { exact, partial } = codeBreakerFeedback(game.secret, guess);
+        const attemptsUsed = game.attempts_used + 1;
+        let status = 'in_progress';
+        let payout = 0;
+        let atmAfter = num(a.atm_xp);
+        if (exact === 4) {
+          status = 'won';
+          const mult = codeBreakerMultiplier(attemptsUsed);
+          payout = round2(num(game.stake_xp) * mult);
+          atmAfter = round2(num(a.atm_xp) + payout);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, a.id]);
+          await ledger(c, a.id, 'codebreaker_win', payout, 'atm', atmAfter,
+            'Code Breaker solved in ' + attemptsUsed + ' tries — ' + mult + 'x bonus', 'codebreaker', game.id);
+        } else if (attemptsUsed >= 8) {
+          status = 'lost';
+        }
+        await c.query(
+          `UPDATE code_breaker_games SET attempts_used = $1, status = $2, payout_xp = $3,
+           resolved_at = CASE WHEN $2 = 'in_progress' THEN NULL ELSE now() END WHERE id = $4`,
+          [attemptsUsed, status, payout, game.id]
+        );
+        return { exact, partial, attemptsUsed, attemptsLeft: 8 - attemptsUsed, status, payout, atmAfter, secret: status === 'in_progress' ? null : game.secret };
+      });
+      res.json({ ok: true, gameId, ...out });
+    } catch (e) {
+      if (e.code) return bad(res, 400, e.code);
+      console.error('codebreaker guess error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.get('/codebreaker/history', needMember, async (req, res) => {
+    try {
+      const rows = await pool.query(
+        'SELECT * FROM code_breaker_games WHERE account_id = $1 ORDER BY created_at DESC LIMIT 20',
+        [req.account.id]
+      );
+      res.json({ ok: true, games: rows.rows.map(publicGame) });
+    } catch (e) {
+      console.error('codebreaker history error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   // ---------- withdrawals (Cash only, min 30 XP, two-step: PIN, then
   // member OTP by email, then the request enters owner approval) ----------
+  // Payout is ONLY to a wallet address (USDT / dollar wallet) at the live
+  // dollar rate, with a flat 0.2 XP fee (changed 2026-12-06).
   r.post('/withdraw', needMember, async (req, res) => {
     const amount = Math.floor(num(req.body.amount));
     if (!amount || amount < 30) return bad(res, 400, 'min_30_xp');
@@ -666,10 +988,9 @@ function router() {
       // 24h lock after a PIN change: no withdrawal at all.
       const lock = pinChangeLock(a);
       if (lock.locked) return bad(res, 403, 'withdraw_locked', { unlockAt: lock.unlockAt });
-      // Resolve method + number: a saved payout account wins; otherwise the
-      // caller supplies method + account number directly (old clients).
-      let method = String(req.body.method || '').toLowerCase();
-      let accountNumber = String(req.body.accountNumber || '').trim();
+      // Resolve the wallet address: a saved wallet address wins; otherwise
+      // the caller supplies the address directly.
+      let walletAddress = String(req.body.walletAddress || '').trim();
       const payoutAccountId = parseInt(req.body.payoutAccountId, 10);
       if (payoutAccountId) {
         const pa = await pool.query(
@@ -677,20 +998,19 @@ function router() {
           [payoutAccountId, a.id]
         );
         if (!pa.rows.length) return bad(res, 400, 'payout_account_not_found');
-        method = pa.rows[0].method;
-        accountNumber = pa.rows[0].number;
+        walletAddress = pa.rows[0].number;
       }
-      if (!WITHDRAW_METHODS.includes(method)) method = 'jazzcash';
-      if (accountNumber.length < 10 || accountNumber.length > 20) return bad(res, 400, 'account_number_invalid');
+      if (!isWalletAddress(walletAddress)) return bad(res, 400, 'wallet_address_invalid');
       const hold = await pendingWithdrawHold(pool, a.id);
       if (num(a.cash_xp) < amount + hold) return bad(res, 400, 'insufficient_cash');
       const xp = await getXpPrice(pool);
       const amountPkr = xp.xpPkr ? round2(amount * xp.xpPkr) : 0;
-      const otp = auth.newCode();
+      // No owner approval code any more (removed 2026-12-06): approval is a
+      // plain one-click action in the owner panel, so otp_code stays empty.
       const ins = await pool.query(
         `INSERT INTO withdrawals (account_id, method, account_number, amount_xp, amount_pkr, status, otp_code, otp_expires_at)
-         VALUES ($1,$2,$3,$4,$5,'awaiting_member_otp',$6, now() + interval '24 hours') RETURNING id`,
-        [a.id, method, accountNumber, amount, amountPkr, otp]
+         VALUES ($1,'wallet',$2,$3,$4,'awaiting_member_otp','', NULL) RETURNING id`,
+        [a.id, walletAddress, amount, amountPkr]
       );
       // Member OTP (email): the member enters it to place the request.
       // Any previous unused withdrawal OTP for this account is superseded.
@@ -767,3 +1087,4 @@ function router() {
 }
 
 module.exports = router;
+

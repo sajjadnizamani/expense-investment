@@ -203,12 +203,13 @@ restore it from the dashboard — **Resume** — the data is kept.
 
 ## What is still NOT real (future steps, when the owner decides)
 
-1. **Real SMS OTPs.** This build shows verification codes and
-   withdrawal OTPs in the owner panel; the owner forwards them. For
-   codes to arrive on the owner's JazzCash mobile number by SMS
-   automatically, a paid SMS gateway must be added (e.g. Twilio or a
-   Pakistani SMS provider) and wired into `src/routes.js`
-   (`register` / `resend-code` / `withdraw`).
+1. **Real SMS OTPs.** This build shows registration verification codes in
+   the owner panel; the owner forwards them (codes on the email channel
+   are emailed automatically when SMTP is set). Withdrawal approvals need
+   no code at all — one tap in the owner panel. For codes to arrive on
+   the owner's JazzCash mobile number by SMS automatically, a paid SMS
+   gateway must be added (e.g. Twilio or a Pakistani SMS provider) and
+   wired into `src/routes.js` (`register` / `resend-code` / `withdraw`).
 2. **Real one-click payouts.** The one-click approval marks a
    withdrawal as Sent with a receipt. Moving real rupees to JazzCash /
    Easypaisa with one click needs a **merchant payout account** with

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   status TEXT NOT NULL DEFAULT 'active', -- active | suspended | ended | blocked
   atm_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
   cash_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
-  gold_grams NUMERIC(18,4) NOT NULL DEFAULT 0,
+  gold_grams NUMERIC(18,4) NOT NULL DEFAULT 0, -- legacy gold holdings (converted to XP by the one-time migration in db.js; 0 for new accounts)
   fee_unlocked BOOLEAN NOT NULL DEFAULT FALSE,
   failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
   last_ip TEXT NOT NULL DEFAULT '',
@@ -40,9 +40,9 @@ CREATE TABLE IF NOT EXISTS verification_codes (
 );
 CREATE INDEX IF NOT EXISTS idx_codes_account ON verification_codes(account_id, used, expires_at);
 
--- Saved payout accounts for withdrawals (JazzCash / Easypaisa / Sadapay /
--- bank). Saving one requires the member PIN (server-side check) — that PIN
--- check IS the ownership confirmation ("yes, this is my account").
+-- Saved wallet addresses for withdrawals (USDT / dollar wallet only).
+-- Saving one requires the member PIN (server-side check) — that PIN
+-- check IS the ownership confirmation ("yes, this is my address").
 CREATE TABLE IF NOT EXISTS payout_accounts (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -66,7 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE TABLE IF NOT EXISTS token_ledger (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | trade_buy | trade_sell | wheel_bet | wheel_win | withdrawal_sent | withdrawal_in | withdrawal_fee | clawback | milestone_payout
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_in | withdrawal_fee | clawback | milestone_payout
   amount NUMERIC(18,2) NOT NULL,
   wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
   balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
@@ -100,10 +100,11 @@ CREATE TABLE IF NOT EXISTS token_purchases (
 CREATE TABLE IF NOT EXISTS withdrawals (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  method TEXT NOT NULL, -- jazzcash | easypaisa | sadapay | bank
+  method TEXT NOT NULL, -- wallet (USDT / dollar wallet address)
   account_number TEXT NOT NULL,
   amount_xp NUMERIC(18,2) NOT NULL,
   amount_pkr NUMERIC(18,2) NOT NULL DEFAULT 0,
+  amount_usd NUMERIC(18,2) NOT NULL DEFAULT 0, -- USD paid at approval: (amount_xp - 0.2 fee) * xpPkr / usdPkr
   status TEXT NOT NULL DEFAULT 'pending', -- awaiting_member_otp | pending | sent | rejected
   otp_code TEXT NOT NULL DEFAULT '',
   otp_expires_at TIMESTAMPTZ,
@@ -111,6 +112,10 @@ CREATE TABLE IF NOT EXISTS withdrawals (
   decided_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status, requested_at DESC);
+-- Migration for databases created before 2026-12-06 (the CREATE above
+-- already includes the column for fresh databases). Must sit AFTER the
+-- CREATE: the ALTER fails on a fresh DB if it runs first.
+ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS amount_usd NUMERIC(18,2) NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS trades (
   id SERIAL PRIMARY KEY,
@@ -133,6 +138,24 @@ CREATE TABLE IF NOT EXISTS wheel_spins (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Code Breaker (Mastermind-style logical game). The server sets a secret
+-- 4-digit code per game; the member guesses it in up to 8 tries. The
+-- secret is NEVER sent to the client while the game is open — only after
+-- it ends (won / lost) is it revealed. Win bonus by attempts used:
+-- 1-4 tries = 5x stake, 5-6 = 3x, 7-8 = 2x. Lose = stake lost.
+CREATE TABLE IF NOT EXISTS code_breaker_games (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  secret TEXT NOT NULL, -- 4 digits, server-side only while in progress
+  stake_xp NUMERIC(18,2) NOT NULL,
+  attempts_used INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'in_progress', -- in_progress | won | lost
+  payout_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  resolved_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_cb_account ON code_breaker_games(account_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS gold_prices (
   id SERIAL PRIMARY KEY,
   price_usd_per_oz NUMERIC(18,2) NOT NULL,
@@ -140,6 +163,36 @@ CREATE TABLE IF NOT EXISTS gold_prices (
   fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_gold_fetched ON gold_prices(fetched_at DESC);
+
+-- XP price samples for the trading terminal chart (at most one row per
+-- 10 minutes, written by the price sampler in src/prices.js).
+CREATE TABLE IF NOT EXISTS xp_prices (
+  id SERIAL PRIMARY KEY,
+  price_pkr NUMERIC(18,2) NOT NULL,
+  sampled_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_xp_sampled ON xp_prices(sampled_at DESC);
+
+-- Perpetual-style XP positions (LONG / SHORT, leveraged, isolated or
+-- cross margin). No expiry — the member closes manually, or TP / SL /
+-- liquidation closes them (evaluated on every positions read).
+CREATE TABLE IF NOT EXISTS positions (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  direction TEXT NOT NULL, -- long | short
+  margin_xp NUMERIC(18,2) NOT NULL,
+  leverage INTEGER NOT NULL DEFAULT 1,
+  margin_mode TEXT NOT NULL DEFAULT 'isolated', -- isolated | cross
+  entry_price_pkr NUMERIC(18,2) NOT NULL,
+  tp_price_pkr NUMERIC(18,2),
+  sl_price_pkr NUMERIC(18,2),
+  status TEXT NOT NULL DEFAULT 'open', -- open | closed
+  opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  closed_at TIMESTAMPTZ,
+  close_reason TEXT, -- manual | tp | sl | liquidation
+  pnl_xp NUMERIC(18,2) NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_positions_account ON positions(account_id, status, opened_at DESC);
 
 CREATE TABLE IF NOT EXISTS price_cache (
   key TEXT PRIMARY KEY,

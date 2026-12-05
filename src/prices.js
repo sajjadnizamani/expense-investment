@@ -1,17 +1,19 @@
 // Live prices with a database-backed cache, so the values survive the
-// Render free tier sleeping and Supabase pausing.
-//   XP price: 1 XP = 1 yuan (live CNY->PKR rate) + Rs. 25
-//   Gold:     live USD per troy ounce -> XP per gram
-// Sources (all free, no key): open.er-api.com (FX), api.gold-api.com (gold).
+// hosting free tier sleeping and the database pausing.
+//   XP price: 1 XP in PKR (live CNY->PKR rate + Rs. 25 — formula lives only
+//   in this comment and the docs, never on the site itself).
+//   USD/PKR: live rate, used for the dollar value of withdrawals and XP.
+// Sources (all free, no key): open.er-api.com (FX).
 // If a source is unreachable the last cached value is used and flagged stale.
+//
+// XP price candles: the XP price is sampled into xp_prices (at most one
+// row per 10 minutes) whenever it is read, and getXpCandles buckets those
+// real samples per timeframe. Candles are never fabricated — if history is
+// thin, only what exists is returned.
 const XP_RS_ADDON = 25;
-const OZ_GRAMS = 31.1035;
+const OZ_GRAMS = 31.1035; // troy ounce in grams (kept for the one-time gold conversion)
 const CNY_URL = 'https://open.er-api.com/v6/latest/CNY';
 const USD_URL = 'https://open.er-api.com/v6/latest/USD';
-const GOLD_URLS = [
-  'https://api.gold-api.com/price/XAU',
-  'https://api.metals.live/v1/spot/gold',
-];
 
 async function fetchJson(url, timeoutMs = 8000) {
   const ctrl = new AbortController();
@@ -47,10 +49,27 @@ function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+// Record an XP price sample (at most one row per 10 minutes) so the
+// terminal chart has real history. Never throws — sampling must not break
+// a price read.
+async function sampleXpPrice(pool, xpPkr) {
+  if (!xpPkr) return;
+  try {
+    const last = await pool.query('SELECT sampled_at FROM xp_prices ORDER BY sampled_at DESC LIMIT 1');
+    const lastAt = last.rows.length ? new Date(last.rows[0].sampled_at).getTime() : 0;
+    if (Date.now() - lastAt > 10 * 60 * 1000) {
+      await pool.query('INSERT INTO xp_prices (price_pkr) VALUES ($1)', [xpPkr]);
+    }
+  } catch (e) {
+    console.error('xp sample failed', e && e.message);
+  }
+}
+
 // 1 XP in PKR. Returns { xpPkr, cnyPkr, stale, updatedAt, error? }
 async function getXpPrice(pool) {
   const cached = await getCached(pool, 'xp', 3600);
   if (cached && cached.ageSec < 3600) {
+    await sampleXpPrice(pool, cached.value.xpPkr);
     return { ...cached.value, stale: false, updatedAt: cached.updatedAt };
   }
   try {
@@ -59,9 +78,13 @@ async function getXpPrice(pool) {
     if (!cnyPkr || cnyPkr <= 0) throw new Error('No PKR rate in CNY feed');
     const value = { xpPkr: round2(cnyPkr + XP_RS_ADDON), cnyPkr: round2(cnyPkr) };
     await setCached(pool, 'xp', value);
+    await sampleXpPrice(pool, value.xpPkr);
     return { ...value, stale: false, updatedAt: new Date().toISOString() };
   } catch (e) {
-    if (cached) return { ...cached.value, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
+    if (cached) {
+      await sampleXpPrice(pool, cached.value.xpPkr);
+      return { ...cached.value, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
+    }
     return { xpPkr: null, cnyPkr: null, stale: true, updatedAt: null, error: String(e.message || e) };
   }
 }
@@ -81,78 +104,28 @@ async function getUsdPkr(pool) {
   }
 }
 
-// Live gold spot in USD per troy ounce. Tries each source in order.
-async function getGoldSpot(pool) {
-  const cached = await getCached(pool, 'gold', 900);
-  if (cached && cached.ageSec < 900) {
-    return { ...cached.value, stale: false, updatedAt: cached.updatedAt };
-  }
-  let lastErr = null;
-  for (const url of GOLD_URLS) {
-    try {
-      const data = await fetchJson(url);
-      let price = null;
-      if (data && typeof data.price === 'number') price = data.price; // gold-api.com
-      else if (data && typeof data.gold === 'number') price = data.gold; // metals.live
-      else if (Array.isArray(data) && data[0] && typeof data[0].price === 'number') price = data[0].price;
-      if (!price || price <= 0) throw new Error('No gold price in feed');
-      const value = { usdPerOz: round2(price), source: url };
-      await setCached(pool, 'gold', value);
-      // Keep a history row for candles (at most one row per 10 minutes).
-      const last = await pool.query('SELECT fetched_at FROM gold_prices ORDER BY fetched_at DESC LIMIT 1');
-      const lastAt = last.rows.length ? new Date(last.rows[0].fetched_at).getTime() : 0;
-      if (Date.now() - lastAt > 10 * 60 * 1000) {
-        await pool.query('INSERT INTO gold_prices (price_usd_per_oz, source) VALUES ($1, $2)', [value.usdPerOz, url]);
-      }
-      return { ...value, stale: false, updatedAt: new Date().toISOString() };
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  if (cached) return { ...cached.value, stale: true, updatedAt: cached.updatedAt, error: String(lastErr && lastErr.message || lastErr) };
-  return { usdPerOz: null, stale: true, updatedAt: null, error: String(lastErr && lastErr.message || lastErr) };
-}
-
-// Full gold market: spot, XP per gram, and candles built from real sampled
-// spot prices stored in gold_prices (history grows as the server samples).
-async function getGoldMarket(pool) {
-  const [xp, usdPkr, spot] = await Promise.all([
-    getXpPrice(pool),
-    getUsdPkr(pool),
-    getGoldSpot(pool),
-  ]);
-  let xpPerGram = null;
-  if (spot.usdPerOz && usdPkr && xp.xpPkr) {
-    xpPerGram = round2((spot.usdPerOz / OZ_GRAMS) * usdPkr / xp.xpPkr);
-  }
-  // Candles: bucket the stored spot history into 15-minute OHLC buckets.
+// XP price candles from real sampled prices.
+// tf = '15m' | '1h' | '1d'. Returns { tf, candles, historyGrowing }.
+const TF_MINUTES = { '15m': 15, '1h': 60, '1d': 1440 };
+async function getXpCandles(pool, tf) {
+  const tfKey = TF_MINUTES[tf] ? tf : '15m';
+  const bucketMs = TF_MINUTES[tfKey] * 60 * 1000;
   const hist = await pool.query(
-    'SELECT price_usd_per_oz, fetched_at FROM gold_prices ORDER BY fetched_at ASC LIMIT 500'
+    'SELECT price_pkr, sampled_at FROM xp_prices ORDER BY sampled_at ASC LIMIT 2000'
   );
   const buckets = new Map();
   for (const row of hist.rows) {
-    const t = new Date(row.fetched_at).getTime();
-    const key = Math.floor(t / (15 * 60 * 1000));
-    const p = parseFloat(row.price_usd_per_oz);
-    if (!buckets.has(key)) buckets.set(key, { t: key * 15 * 60 * 1000, o: p, h: p, l: p, c: p });
+    const t = new Date(row.sampled_at).getTime();
+    const key = Math.floor(t / bucketMs);
+    const p = parseFloat(row.price_pkr);
+    if (!buckets.has(key)) buckets.set(key, { t: key * bucketMs, o: p, h: p, l: p, c: p });
     const b = buckets.get(key);
     b.h = Math.max(b.h, p);
     b.l = Math.min(b.l, p);
     b.c = p;
   }
   const candles = [...buckets.values()].sort((a, b) => a.t - b.t).slice(-96);
-  return {
-    usdPerOz: spot.usdPerOz,
-    usdPkr,
-    xpPkr: xp.xpPkr,
-    xpPerGram,
-    stale: !!(xp.stale || spot.stale || usdPkr === null),
-    priceStale: !!spot.stale,
-    xpStale: !!xp.stale,
-    candles,
-    historyGrowing: candles.length < 4,
-    updatedAt: spot.updatedAt,
-  };
+  return { tf: tfKey, candles, historyGrowing: candles.length < 4 };
 }
 
-module.exports = { getXpPrice, getUsdPkr, getGoldSpot, getGoldMarket, round2, XP_RS_ADDON };
+module.exports = { getXpPrice, getUsdPkr, getXpCandles, round2, XP_RS_ADDON, OZ_GRAMS };
