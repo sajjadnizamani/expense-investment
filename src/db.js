@@ -25,6 +25,13 @@ function getPool() {
     ssl: useSsl ? { rejectUnauthorized: false } : false,
     max: 5,
   });
+  // Serverless containers are frozen and thawed between invocations; an idle
+  // client can die while frozen. Without a listener, pg re-throws that as an
+  // uncaught 'error' event and crashes the container. The pool already drops
+  // the dead client; just swallow the event.
+  pool.on('error', (err) => {
+    console.error('idle pg client error (discarded):', err && err.message);
+  });
   return pool;
 }
 

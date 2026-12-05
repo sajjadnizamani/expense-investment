@@ -13,6 +13,11 @@ You need: an email address (use the existing Gmail) and a GitHub account
 > deleted. Supabase free Postgres is permanent (it pauses after 7 days
 > idle, but the data is kept and restored from the dashboard).
 
+> **Update (Dec 2026): Render now asks for a credit card even to create
+> a Free web service, so Step 3 (Render) no longer works without a card.
+> Use Step 3B (Vercel) instead — free, no card, same Supabase database.
+> The app code already supports both (see `api/index.js` + `vercel.json`).**
+
 ---
 
 ## Step 1 — Supabase: free database (10 minutes)
@@ -90,6 +95,40 @@ Free-tier behaviour to expect:
   `https://expense-investment.onrender.com/api/health` every 5 minutes
   keeps the service awake. This is normal monitoring.
 
+## Step 3B — Vercel: free serverless hosting, NO card (10 minutes)
+*(Use this instead of Step 3. Render now demands a card for the Free tier.)*
+
+The app runs on Vercel as a serverless function (`api/index.js` — the
+same Express app as `server.js`; sessions, price cache, blocks and audit
+data all live in Postgres, so nothing is lost when Vercel freezes a
+container). No code change is needed beyond what is already in the repo.
+
+1. Go to **vercel.com** → sign up with GitHub (no card). Import the
+   `expense-investment` repo.
+2. Vercel auto-detects Node.js. Leave the defaults (Framework Preset:
+   Other, Build Command: none needed, Output Directory: none needed).
+3. **Environment variables** (before deploying):
+   - `DATABASE_URL` = the Supabase **session-pooler** string from
+     Step 1.5 (port 5432 — the direct string is IPv6-only and Vercel
+     cannot reach it either)
+   - `ADMIN_PIN` = choose the owner PIN (4–8 digits). No default;
+     never stored in code — only here.
+   - `NODE_ENV` = `production`
+4. **Deploy**. Vercel gives a free `*.vercel.app` address, e.g.
+   `https://expense-investment.vercel.app`.
+
+Free-tier behaviour to expect:
+- Serverless functions **cold-start** after a period without traffic
+  (first request takes a few seconds — the schema check runs once per
+  container, then warm requests are fast). That is normal.
+- The in-memory per-IP rate limiter resets when a container is
+  recycled; the database-backed protections (5 wrong PINs block the
+  account + IP until the owner unblocks it) still apply on every
+  request.
+- Tip: a free uptime monitor (e.g. UptimeRobot free plan) pinging
+  `https://<your-app>.vercel.app/api/health` every 5 minutes keeps the
+  function warm.
+
 ## Step 4 — First use: create the root account (5 minutes)
 
 1. Open the site URL from Step 3.
@@ -103,11 +142,12 @@ Free-tier behaviour to expect:
    from the owner panel → Pending codes), and use the app.
 
 If owner login says "Owner PIN is not set": the `ADMIN_PIN` variable
-is missing in Render → Environment. Add it, then **Manual Deploy →
-Deploy latest commit** (a restart is needed for the new value).
+is missing in the host's Environment settings (Vercel → Settings →
+Environment Variables, or Render → Environment). Add it, then redeploy
+(a restart is needed for the new value).
 
-To change the owner PIN later: edit `ADMIN_PIN` in Render →
-Environment, then Manual Deploy → restart.
+To change the owner PIN later: edit `ADMIN_PIN` in the host's
+Environment settings, then redeploy / restart.
 
 ## Step 5 — Optional: a free subdomain (instead of *.onrender.com)
 
