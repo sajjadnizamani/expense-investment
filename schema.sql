@@ -157,3 +157,11 @@ CREATE TABLE IF NOT EXISTS ip_blocks (
   blocked_until TIMESTAMPTZ,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- One-time data fix (2026-12-06): rename the existing root account to the
+-- generic example name 'ABC' so the owner's personal name never appears on
+-- the site. The root account is matched by its unique referral code
+-- (EXP-6CV2E3) rather than by its old name, so the old name appears nowhere
+-- in this repo. Idempotent: the name <> 'ABC' guard makes re-running the
+-- schema after the rename match zero rows.
+UPDATE accounts SET name = 'ABC' WHERE referral_code = 'EXP-6CV2E3' AND name <> 'ABC';

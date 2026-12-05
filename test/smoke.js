@@ -68,7 +68,7 @@ async function main() {
 
     // 3. Owner creates the root account with the real referral code.
     r = await call('POST', '/api/owner/create-account', {
-      name: 'Sajjad Nizamani', email: 'root@test.local', phone: '03000000000', pin: '1111', referralCode: 'EXP-6CV2E3',
+      name: 'ABC', email: 'root@test.local', phone: '03000000000', pin: '1111', referralCode: 'EXP-6CV2E3',
     }, ownerToken);
     ok('root account created with EXP-6CV2E3', r.status === 200 && r.data.referralCode === 'EXP-6CV2E3');
 
@@ -118,7 +118,7 @@ async function main() {
 
     // 9. Send tokens: Ali -> root by referral code, lands in root ATM.
     r = await call('POST', '/api/send-tokens', { to: 'EXP-6CV2E3', amount: 5, pin: '2222' }, aliToken);
-    ok('send-tokens lands in receiver ATM', r.status === 200 && r.data.receiver === 'Sajjad Nizamani');
+    ok('send-tokens lands in receiver ATM', r.status === 200 && r.data.receiver === 'ABC');
     const rootAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
     // Root ATM = 15 XP one-time move fee from Ali + 5 XP transfer = 20.
     ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 20);

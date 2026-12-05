@@ -147,7 +147,7 @@ Free-tier behaviour to expect:
 2. **Tap the title "Expense Investment" 5 times** (within a few
    seconds). The hidden owner panel opens.
 3. Enter the `ADMIN_PIN` you set in Step 3.4.
-4. **Create account**: Name `Sajjad Nizamani`, your email, your mobile,
+4. **Create account**: Name `ABC`, your email, your mobile,
    a member PIN (4–8 digits), referral code `EXP-6CV2E3`.
    This is the root account. New members register with that code.
 5. Done. Members can now register, verify (you forward their codes

@@ -1,8 +1,8 @@
 // Local / first-deploy helper: create the ROOT account directly in the DB.
-// The root account is Sajjad Nizamani, referral code EXP-6CV2E3.
+// The root account is ABC, referral code EXP-6CV2E3.
 // Usage:
-//   node seed.js --name "Sajjad Nizamani" --email you@example.com --phone 03XXXXXXXXX --pin 1234
-//   node seed.js --email you@example.com --pin 1234        (name defaults to Sajjad Nizamani)
+//   node seed.js --name "ABC" --email you@example.com --phone 03XXXXXXXXX --pin 1234
+//   node seed.js --email you@example.com --pin 1234        (name defaults to ABC)
 // The referral code can be overridden with ROOT_REFERRAL_CODE (default EXP-6CV2E3).
 // In production you can do the same thing from the hidden owner panel
 // (Create Account) instead of running this script.
@@ -15,13 +15,13 @@ function arg(name, def) {
 }
 
 async function main() {
-  const name = arg('name', 'Sajjad Nizamani');
+  const name = arg('name', 'ABC');
   const email = String(arg('email', '')).trim().toLowerCase();
   const phone = arg('phone', '');
   const pin = arg('pin', '');
   const referralCode = (process.env.ROOT_REFERRAL_CODE || 'EXP-6CV2E3').trim().toUpperCase();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-    console.error('Usage: node seed.js --email you@example.com --pin 1234 [--name "Sajjad Nizamani"] [--phone 03XXXXXXXXX]');
+    console.error('Usage: node seed.js --email you@example.com --pin 1234 [--name "ABC"] [--phone 03XXXXXXXXX]');
     process.exit(1);
   }
   if (!/^\d{4,8}$/.test(pin)) {

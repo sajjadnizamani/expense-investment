@@ -4,11 +4,15 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Expense Investment — XP Token Network</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
+<div class="ticker" aria-hidden="true"><div class="ticker-track" id="tickerTrack"><span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span><span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span></div></div>
+<nav class="topbar">
+  <div class="nav-in">
     <div class="brand">
       <div class="coin">XP</div>
       <div>
@@ -16,27 +20,29 @@
         <small>XP Token Network</small>
       </div>
     </div>
+    <div class="navtabs" id="navTabs">
+      <button data-view="home" class="active">Home</button>
+      <button data-view="account">My Account</button>
+      <button data-view="wallet">XP Wallet</button>
+      <button data-view="trading">Trading</button>
+      <button data-view="wheel">Lucky Wheel</button>
+      <button data-view="referral">Referral</button>
+      <button data-view="withdraw">Withdraw</button>
+      <button data-view="verify">Verify</button>
+    </div>
     <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
-  </header>
-
-  <nav class="tabs" id="navTabs">
-    <button data-view="home" class="active">Home</button>
-    <button data-view="account">My Account</button>
-    <button data-view="wallet">XP Wallet</button>
-    <button data-view="trading">Trading</button>
-    <button data-view="wheel">Lucky Wheel</button>
-    <button data-view="referral">Referral</button>
-    <button data-view="withdraw">Withdraw</button>
-    <button data-view="verify">Verify</button>
-  </nav>
+  </div>
+</nav>
+<div class="wrap">
 
   <div id="msg" class="notice" style="display:none"></div>
 
   <!-- HOME -->
   <section class="view active" id="view-home">
     <div class="grid">
-      <div class="card">
-        <h2>Welcome to Expense Investment</h2>
+      <div class="card hero-card">
+        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v10M15.5 9.2c-.7-1-2-1.5-3.5-1.5-2 0-3.4 1-3.4 2.3 0 3 7 1.6 7 4.4 0 1.3-1.5 2.2-3.6 2.2-1.6 0-3-.6-3.8-1.6"/></svg></div>
+        <h2>Welcome to <span class="hl">Expense Investment</span></h2>
         <p>1 XP = 1 yuan (live rate) + 25. <span class="muted">Prices update live; if a source is unreachable the last saved price is shown and marked.</span></p>
         <div class="kv"><span>XP price</span><b class="xp" id="homeXpPrice">—</b></div>
         <div class="kv"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
@@ -84,6 +90,7 @@
     </div>
     <div class="grid" style="margin-top:16px">
       <div class="card">
+        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg></div>
         <h3>Your balances</h3>
         <div class="kv"><span>ATM</span><b class="xp" id="homeAtm">—</b></div>
         <div class="kv"><span>Cash</span><b class="xp" id="homeCash">—</b></div>
@@ -91,6 +98,7 @@
         <div class="kv"><span>Account</span><b id="homeStatus">—</b></div>
       </div>
       <div class="card">
+        <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></div>
         <h3>How it works</h3>
         <p>• Active tokens sit in <b>ATM</b>. Referral bonus arrives in <b>Cash</b>.</p>
         <p>• Withdraw is always from <b>Cash</b>, minimum <b>30 XP</b>.</p>
@@ -105,6 +113,7 @@
   <section class="view" id="view-account">
     <div class="grid">
       <div class="card">
+        <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
         <h2>My Account</h2>
         <div id="accountInfo"><p class="muted">Login to see your account.</p></div>
         <div id="verifyInline" style="display:none">
@@ -126,6 +135,7 @@
   <section class="view" id="view-wallet">
     <div class="grid">
       <div class="card">
+        <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M2 10h20"/></svg></div>
         <h2>XP Wallet</h2>
         <div class="kv"><span>ATM Balance</span><b class="xp" id="wAtm">—</b></div>
         <div class="kv"><span>Cash Wallet</span><b class="xp" id="wCash">—</b></div>
@@ -139,6 +149,7 @@
         <button class="btn" id="moveBtn">Move to Cash</button>
       </div>
       <div class="card">
+        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg></div>
         <h3>Send XP to another account</h3>
         <p class="muted">Sent XP lands directly in the receiver's ATM.</p>
         <label>Receiver (referral code or email)</label>
@@ -171,6 +182,7 @@
   <section class="view" id="view-trading">
     <div class="grid">
       <div class="card">
+        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
         <h2>Gold vs XP Trading</h2>
         <div class="kv"><span>Gold spot (USD / oz)</span><b id="tGold">—</b></div>
         <div class="kv"><span>Price (XP / gram)</span><b class="xp" id="tXpGram">—</b></div>
@@ -196,6 +208,7 @@
   <section class="view" id="view-wheel">
     <div class="grid">
       <div class="card">
+        <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
         <h2>Lucky Wheel</h2>
         <p class="muted">Pick a number 0–9. If the pin lands on your number, your bet becomes <b>10x</b>. Otherwise the bet is lost. Minimum bet 2 XP.</p>
         <div class="wheel-grid" id="wheelGrid"></div>
@@ -215,6 +228,7 @@
   <section class="view" id="view-referral">
     <div class="grid">
       <div class="card">
+        <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div>
         <h2>Referral System</h2>
         <p>Your referral code:</p>
         <p class="big xp" id="myRefCode">—</p>
@@ -234,6 +248,7 @@
   <section class="view" id="view-withdraw">
     <div class="grid">
       <div class="card">
+        <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg></div>
         <h2>Withdraw</h2>
         <p class="muted">Withdraw is always from Cash, minimum 30 XP. Direct ATM withdrawal carries a $15 fee.</p>
         <label>Method</label>
@@ -261,6 +276,7 @@
   <section class="view" id="view-verify">
     <div class="grid">
       <div class="card">
+        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></div>
         <h2>Verify an Account</h2>
         <p class="muted">Enter the 6-digit code forwarded to you (WhatsApp / SMS / Email). Codes are valid for 15 minutes.</p>
         <label>Email</label>

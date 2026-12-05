@@ -120,6 +120,18 @@
         ? 'Candles are built from live spot prices sampled by this server; history is still growing.'
         : 'Live candles from prices sampled by this server.' + (g.stale ? ' (showing last saved values)' : '');
     } catch (e) { /* keep placeholders */ }
+    renderTicker();
+  }
+
+  // ---------- live ticker (demo-style scrolling bar) ----------
+  function renderTicker() {
+    const track = $('tickerTrack');
+    if (!track) return;
+    let items = '<span>1 XP = 1 YUAN + Rs 25</span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
+    if (state.xp && state.xp.xpPkr) items = '<span>XP LIVE <b>Rs ' + fmt(state.xp.xpPkr) + '</b></span>' + items;
+    if (state.gold && state.gold.usdPerOz) items += '<span>GOLD <b class="g">$' + fmt(state.gold.usdPerOz) + '</b> / OZ</span>';
+    if (state.gold && state.gold.xpPerGram) items += '<span>GOLD <b>' + fmt(state.gold.xpPerGram) + ' XP / G</b></span>';
+    track.innerHTML = items + items;
   }
 
   function drawChart(candles) {
@@ -129,7 +141,7 @@
     const W = cv.width, H = cv.height;
     ctx.clearRect(0, 0, W, H);
     if (candles.length < 2) {
-      ctx.fillStyle = '#56708c';
+      ctx.fillStyle = '#9fd8ef';
       ctx.font = '14px sans-serif';
       ctx.fillText('Collecting live prices — candles appear as history grows.', 12, H / 2);
       return;

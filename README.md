@@ -14,7 +14,7 @@ card**: Render free web service + Supabase free Postgres.
   shows only "XP"; the PKR value of all tokens is shown as Remaining.
   Live price is fetched from open.er-api.com and cached for 1 hour; if
   the source is unreachable the last saved price is used and flagged stale.
-- **Root account:** Sajjad Nizamani, referral code `EXP-6CV2E3`. Every new
+- **Root account:** ABC, referral code `EXP-6CV2E3`. Every new
   account must register with a referral code. On verification the
   referrer gets **10 XP** in Cash ("you got 10 referral tokens").
 - **Verification:** 6-digit code, valid 15 minutes. There is no SMS
@@ -100,7 +100,7 @@ npm test                    # 41 checks: register/verify, wallets, fees,
 Seed the root account (local dev or first deploy):
 
 ```bash
-node seed.js --name "Sajjad Nizamani" --email you@example.com --pin 1234
+node seed.js --name "ABC" --email you@example.com --pin 1234
 # referral code defaults to EXP-6CV2E3 (override: ROOT_REFERRAL_CODE=...)
 ```
 
