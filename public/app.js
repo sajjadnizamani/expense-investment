@@ -58,6 +58,13 @@
         otp_expired: 'That code has expired.',
         already_decided: 'This request was already decided.',
         rate_limited: 'Too many requests — wait a minute.',
+        withdraw_locked: 'Withdrawals are locked for 24 hours after a PIN change.',
+        payout_account_not_found: 'That saved payout account was not found.',
+        payout_account_required: 'Pick a saved payout account or enter an account number.',
+        no_pending_withdrawal: 'No withdrawal is waiting for a code.',
+        method_invalid: 'Pick a valid payout method.',
+        pin_unchanged: 'The new PIN must be different from the current PIN.',
+        pin_invalid: 'PIN must be 4–8 digits.',
       };
       return map[e.error] || e.error;
     }
@@ -208,14 +215,16 @@
 
   $('registerBtn').addEventListener('click', async () => {
     try {
-      await api('/api/register', {
+      const d = await api('/api/register', {
         method: 'POST',
         body: {
           name: $('regName').value, email: $('regEmail').value, phone: $('regPhone').value,
           pin: $('regPin').value, referralCode: $('regRef').value, channel: $('regChannel').value,
         },
       });
-      msg('Registered. Your 6-digit code will be forwarded to you — enter it on the Verify page.');
+      msg(d.emailSent
+        ? 'Registered. Your 6-digit code was emailed to you — enter it on the Verify page.'
+        : 'Registered. Your 6-digit code will be forwarded to you — enter it on the Verify page.');
       $('verifyEmail').value = $('regEmail').value;
       show('verify');
     } catch (e) { msg(errText(e), false); }
@@ -290,7 +299,20 @@
     try { await doVerify($('verifyEmail').value, $('verifyCode').value); } catch (e) { msg(errText(e), false); }
   });
   $('verifyResendBtn').addEventListener('click', async () => {
-    try { await api('/api/resend-code', { method: 'POST', body: { email: $('verifyEmail').value, channel: $('verifyChannel').value } }); msg('A new code was generated. Ask the owner to forward it.'); } catch (e) { msg(errText(e), false); }
+    try {
+      const d = await api('/api/resend-code', { method: 'POST', body: { email: $('verifyEmail').value, channel: $('verifyChannel').value } });
+      msg(d.emailSent ? 'A new code was emailed to you.' : 'A new code was generated. Ask the owner to forward it.');
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- change PIN ----------
+  $('cpBtn').addEventListener('click', async () => {
+    if ($('cpNew').value !== $('cpConfirm').value) { msg('New PINs do not match.', false); return; }
+    try {
+      const d = await api('/api/change-pin', { method: 'POST', body: { currentPin: $('cpCurrent').value, newPin: $('cpNew').value } });
+      msg('PIN changed. Withdrawals are locked until ' + new Date(d.withdrawLockedUntil).toLocaleString() + '.');
+      $('cpCurrent').value = ''; $('cpNew').value = ''; $('cpConfirm').value = '';
+    } catch (e) { msg(errText(e), false); }
   });
 
   // ---------- wallet ----------
@@ -301,10 +323,42 @@
       loadMe();
     } catch (e) { msg(errText(e), false); }
   });
+  // ---------- receiver confirm: paste a code/email, see the name first ----------
+  let sendResolveTimer = null;
+  let sendResolved = false;
+  function updateSendBtn() {
+    if (!state.token) { $('sendBtn').disabled = false; return; }
+    $('sendBtn').disabled = !(sendResolved && $('sendAmount').value && $('sendPin').value);
+  }
+  $('sendTo').addEventListener('input', () => {
+    sendResolved = false;
+    updateSendBtn();
+    $('sendToName').textContent = '';
+    const q = $('sendTo').value.trim();
+    if (!state.token || !q) return;
+    clearTimeout(sendResolveTimer);
+    sendResolveTimer = setTimeout(async () => {
+      try {
+        const d = await api('/api/resolve-account?query=' + encodeURIComponent(q));
+        $('sendToName').textContent = 'Sending to: ' + d.name + ' (' + d.referralCode + ')';
+        sendResolved = true;
+      } catch (e) {
+        $('sendToName').textContent = 'No account with that code or email.';
+        sendResolved = false;
+      }
+      updateSendBtn();
+    }, 400);
+  });
+  $('sendAmount').addEventListener('input', updateSendBtn);
+  $('sendPin').addEventListener('input', updateSendBtn);
+
   $('sendBtn').addEventListener('click', async () => {
     try {
       const d = await api('/api/send-tokens', { method: 'POST', body: { to: $('sendTo').value, amount: $('sendAmount').value, pin: $('sendPin').value } });
       msg('Sent ' + fmt($('sendAmount').value) + ' XP to ' + d.receiver + ' (ATM).');
+      sendResolved = false;
+      $('sendToName').textContent = '';
+      updateSendBtn();
       loadMe();
     } catch (e) { msg(errText(e), false); }
   });
@@ -357,20 +411,86 @@
     } catch (e) { msg(errText(e), false); }
   });
 
-  // ---------- withdrawals ----------
+  // ---------- withdrawals (two-step: PIN, then emailed OTP) ----------
+  async function loadPayoutAccounts() {
+    if (!state.token) return;
+    try {
+      const d = await api('/api/payout-accounts');
+      const sel = $('wdSaved');
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">Use a new account number below</option>' +
+        d.payoutAccounts.map((p) => '<option value="' + p.id + '">' + esc(p.method) + ' • ' + esc(p.number) + '</option>').join('');
+      if (d.payoutAccounts.some((p) => String(p.id) === cur)) sel.value = cur;
+      $('paList').innerHTML = d.payoutAccounts.length
+        ? d.payoutAccounts.map((p) => '<li><span>' + esc(p.method) + ' • ' + esc(p.number) + '</span><button class="btn ghost" data-pa-del="' + p.id + '">Delete</button></li>').join('')
+        : '<li class="muted">No saved payout accounts yet.</li>';
+      document.querySelectorAll('[data-pa-del]').forEach((el) => el.addEventListener('click', async () => {
+        try { await api('/api/payout-accounts/' + el.dataset.paDel, { method: 'DELETE' }); msg('Payout account deleted.'); loadPayoutAccounts(); } catch (e) { msg(errText(e), false); }
+      }));
+    } catch (e) { /* ignore */ }
+  }
+  $('wdSaved').addEventListener('change', async () => {
+    const id = $('wdSaved').value;
+    if (!id) { $('wdMethod').disabled = false; $('wdNumber').disabled = false; return; }
+    try {
+      const d = await api('/api/payout-accounts');
+      const p = d.payoutAccounts.find((x) => String(x.id) === id);
+      if (p) {
+        $('wdMethod').value = p.method;
+        $('wdNumber').value = p.number;
+        $('wdMethod').disabled = true;
+        $('wdNumber').disabled = true;
+      }
+    } catch (e) { /* ignore */ }
+  });
+  $('paBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/payout-accounts', { method: 'POST', body: { method: $('paMethod').value, number: $('paNumber').value, pin: $('paPin').value } });
+      msg('Payout account saved.');
+      $('paNumber').value = ''; $('paPin').value = '';
+      loadPayoutAccounts();
+    } catch (e) { msg(errText(e), false); }
+  });
   $('wdBtn').addEventListener('click', async () => {
     try {
-      await api('/api/withdraw', { method: 'POST', body: { method: $('wdMethod').value, accountNumber: $('wdNumber').value, amount: $('wdAmount').value, pin: $('wdPin').value } });
-      msg('Withdrawal requested. Status will appear below.');
+      const body = { amount: $('wdAmount').value, pin: $('wdPin').value };
+      const savedId = $('wdSaved').value;
+      if (savedId) body.payoutAccountId = savedId;
+      else { body.method = $('wdMethod').value; body.accountNumber = $('wdNumber').value; }
+      const d = await api('/api/withdraw', { method: 'POST', body });
+      if (d.status === 'awaiting_member_otp') {
+        $('wdOtpBox').style.display = 'block';
+        msg(d.emailSent
+          ? 'PIN accepted. A 6-digit code was emailed to your registered email — enter it to place this withdrawal.'
+          : 'PIN accepted. A 6-digit code was generated — ask the owner to forward it, then enter it below.');
+      } else {
+        msg('Withdrawal requested. Status will appear below.');
+      }
+      loadWithdrawals(); loadMe();
+    } catch (e) {
+      if (e && e.error === 'withdraw_locked' && e.unlockAt) {
+        msg('Withdrawals are locked until ' + new Date(e.unlockAt).toLocaleString() + ' (24 hours after your PIN change).', false);
+      } else {
+        msg(errText(e), false);
+      }
+    }
+  });
+  $('wdOtpBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/withdraw/confirm', { method: 'POST', body: { code: $('wdOtp').value } });
+      msg('Withdrawal placed. It is now pending owner approval.');
+      $('wdOtpBox').style.display = 'none';
+      $('wdOtp').value = '';
       loadWithdrawals(); loadMe();
     } catch (e) { msg(errText(e), false); }
   });
   async function loadWithdrawals() {
     if (!state.token) return;
+    loadPayoutAccounts();
     try {
       const d = await api('/api/withdrawals');
       $('wdList').innerHTML = d.withdrawals.length
-        ? d.withdrawals.map((w) => '<li><span>' + esc(w.method) + ' • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + w.status + '">' + w.status.toUpperCase() + '</span></li>').join('')
+        ? d.withdrawals.map((w) => '<li><span>' + esc(w.method) + ' • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + (w.status === 'awaiting_member_otp' ? 'pending' : w.status) + '">' + (w.status === 'awaiting_member_otp' ? 'AWAITING CODE' : w.status.toUpperCase()) + '</span></li>').join('')
         : '<li class="muted">No requests yet.</li>';
     } catch (e) { /* ignore */ }
   }
@@ -420,6 +540,13 @@
       $('oCash').textContent = fmt(c.total_cash) + ' XP';
       $('oPendWd').textContent = c.pending_withdrawals;
       $('oPendPur').textContent = c.pending_purchases;
+      const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentPkr: 0, pendingCount: 0 };
+      $('oTodaySent').textContent = tw.sentCount;
+      $('oTodayXp').textContent = fmt(tw.sentXp) + ' XP';
+      $('oTodayPkr').textContent = fmt(tw.sentPkr) + ' PKR';
+      $('oTodayPend').textContent = tw.pendingCount;
+      $('itAccount').innerHTML = '<option value="">Pick an account…</option>' +
+        d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + ' • ' + esc(a.referral_code) + '</option>').join('');
       $('ownerCodes').innerHTML = d.pendingCodes.length ? d.pendingCodes.map((x) => {
         const text = encodeURIComponent('Your Expense verification code is ' + x.code + ' (valid 15 minutes).');
         return '<div class="kv"><span>' + esc(x.name) + ' • ' + esc(x.email) + '<br><span class="muted">' + esc(x.channel) + ' • ' + esc(x.phone || '') + '</span></span>' +
@@ -501,6 +628,7 @@
       openOwner();
     } catch (e) { msg(errText(e), false); }
   });
+  $('itAccount').addEventListener('change', () => { $('itEmail').value = $('itAccount').value; });
   $('itBtn').addEventListener('click', async () => {
     try {
       await api('/api/owner/issue-tokens', { owner: true, method: 'POST', body: { email: $('itEmail').value, amount: $('itAmount').value, wallet: $('itWallet').value, note: $('itNote').value } });

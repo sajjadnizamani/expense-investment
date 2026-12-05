@@ -13,10 +13,27 @@ const express = require('express');
 const { getPool, withTx, num } = require('./db');
 const { getXpPrice, getGoldMarket, round2 } = require('./prices');
 const auth = require('./auth');
+const mailer = require('./mailer');
 
 const PIN_RE = /^\d{4,8}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PIN_TRIES = 5;
+const WITHDRAW_METHODS = ['jazzcash', 'easypaisa', 'sadapay', 'bank'];
+
+// Email a verification code when the member chose the email channel.
+// Never throws and never blocks the caller: if SMTP is not configured
+// the owner forwards the code from the owner panel, as before.
+// Returns true when the email was sent.
+async function emailCodeIfEmailChannel(email, code, channel, purpose) {
+  if (channel !== 'email') return false;
+  try {
+    const r = await mailer.sendCodeEmail(email, code, purpose);
+    return r.sent === true;
+  } catch (e) {
+    console.error('email code send failed', e && e.message);
+    return false;
+  }
+}
 
 function bad(res, status, error, extra = {}) {
   return res.status(status).json({ ok: false, error, ...extra });
@@ -60,10 +77,19 @@ async function verifiedReferrals(pool, accountId) {
 
 async function pendingWithdrawHold(pool, accountId) {
   const r = await pool.query(
-    "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status = 'pending'",
+    "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status IN ('pending','awaiting_member_otp')",
     [accountId]
   );
   return num(r.rows[0].s);
+}
+
+// Withdrawals are locked for 24 hours after a PIN change. Returns
+// { locked: true, unlockAt } or { locked: false }.
+function pinChangeLock(account) {
+  if (!account.pin_changed_at) return { locked: false };
+  const unlockAt = new Date(new Date(account.pin_changed_at).getTime() + 24 * 60 * 60 * 1000);
+  if (unlockAt > new Date()) return { locked: true, unlockAt: unlockAt.toISOString() };
+  return { locked: false };
 }
 
 async function ipBlocked(pool, ip) {
@@ -176,11 +202,13 @@ function router() {
            VALUES ($1,$2,$3,'register', now() + interval '15 minutes')`,
           [accountId, vcode, ch]
         );
-        return { accountId, myReferralCode: code };
+        return { accountId, myReferralCode: code, vcode };
       });
-      // The code itself is NEVER returned to the member: the owner forwards
-      // it from the owner panel (no SMS gateway in this build).
-      res.json({ ok: true, ...out, message: 'registered_pending_verification' });
+      // Email channel: the code is emailed to the member automatically.
+      // SMS / WhatsApp: the owner forwards it from the owner panel.
+      // The code itself is NEVER returned to the member in the response.
+      const emailSent = await emailCodeIfEmailChannel(cleanEmail, out.vcode, ch, 'register');
+      res.json({ ok: true, accountId: out.accountId, myReferralCode: out.myReferralCode, emailSent, message: 'registered_pending_verification' });
     } catch (e) {
       console.error('register error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
@@ -258,7 +286,8 @@ function router() {
          VALUES ($1,$2,$3,'register', now() + interval '15 minutes')`,
         [a.id, vcode, ch]
       );
-      res.json({ ok: true, message: 'code_resent' });
+      const emailSent = await emailCodeIfEmailChannel(cleanEmail, vcode, ch, 'register');
+      res.json({ ok: true, emailSent, message: 'code_resent' });
     } catch (e) {
       console.error('resend error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
@@ -311,6 +340,109 @@ function router() {
       });
     } catch (e) {
       console.error('me error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- resolve a transfer receiver (name only) ----------
+  // The sender types/pastes a referral code or email and sees the
+  // receiver's NAME before sending. Only name + referral code are
+  // returned — never email, phone or balances.
+  r.get('/resolve-account', needMember, async (req, res) => {
+    const q = String(req.query.query || '').trim();
+    if (!q) return bad(res, 400, 'recipient_required');
+    try {
+      const recv = await pool.query(
+        'SELECT name, referral_code FROM accounts WHERE referral_code = $1 OR email = $2',
+        [q.toUpperCase(), q.toLowerCase()]
+      );
+      if (!recv.rows.length) return bad(res, 400, 'recipient_not_found');
+      res.json({ ok: true, name: recv.rows[0].name, referralCode: recv.rows[0].referral_code });
+    } catch (e) {
+      console.error('resolve-account error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- change PIN (24h withdrawal lock after a change) ----------
+  r.post('/change-pin', needMember, async (req, res) => {
+    const currentPin = String(req.body.currentPin || '');
+    const newPin = String(req.body.newPin || '');
+    if (!PIN_RE.test(newPin)) return bad(res, 400, 'pin_invalid');
+    if (currentPin === newPin) return bad(res, 400, 'pin_unchanged');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      if (a.status === 'blocked') return bad(res, 403, 'account_blocked');
+      if (a.status === 'suspended') return bad(res, 403, 'account_suspended');
+      if (a.status === 'ended') return bad(res, 403, 'account_ended');
+      if (await ipBlocked(pool, req.ip)) return bad(res, 403, 'ip_blocked');
+      const okPin = await auth.verifyPin(currentPin, a.pin_hash);
+      if (!okPin) {
+        const f = await recordPinFailure(pool, a, req.ip);
+        return bad(res, 401, 'wrong_pin', { attemptsLeft: f.attemptsLeft, blocked: f.blocked });
+      }
+      const pinHash = await auth.hashPin(newPin);
+      await pool.query(
+        'UPDATE accounts SET pin_hash = $1, pin_changed_at = now(), failed_pin_attempts = 0 WHERE id = $2',
+        [pinHash, a.id]
+      );
+      const unlockAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+      res.json({ ok: true, message: 'pin_changed', withdrawLockedUntil: unlockAt });
+    } catch (e) {
+      console.error('change-pin error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- saved payout accounts (withdrawal destinations) ----------
+  // Saving an account requires the member PIN, checked server-side — that
+  // PIN check IS the ownership confirmation ("yes, this is my account").
+  r.post('/payout-accounts', needMember, async (req, res) => {
+    const method = String(req.body.method || '').toLowerCase();
+    const number = String(req.body.number || '').trim();
+    if (!WITHDRAW_METHODS.includes(method)) return bad(res, 400, 'method_invalid');
+    if (number.length < 10 || number.length > 20) return bad(res, 400, 'account_number_invalid');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      const pinCheck = await checkMoneyPin(pool, req, a);
+      if (pinCheck.error) return bad(res, pinCheck.status, pinCheck.error, { attemptsLeft: pinCheck.attemptsLeft, blocked: pinCheck.blocked });
+      const ins = await pool.query(
+        `INSERT INTO payout_accounts (account_id, method, number, verified)
+         VALUES ($1,$2,$3,TRUE) RETURNING id, method, number, verified, created_at`,
+        [a.id, method, number]
+      );
+      res.json({ ok: true, payoutAccount: ins.rows[0] });
+    } catch (e) {
+      console.error('payout-account save error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.get('/payout-accounts', needMember, async (req, res) => {
+    try {
+      const rows = await pool.query(
+        'SELECT id, method, number, verified, created_at FROM payout_accounts WHERE account_id = $1 ORDER BY created_at ASC',
+        [req.account.id]
+      );
+      res.json({ ok: true, payoutAccounts: rows.rows });
+    } catch (e) {
+      console.error('payout-account list error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.delete('/payout-accounts/:id', needMember, async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!id) return bad(res, 400, 'payout_account_required');
+    try {
+      const del = await pool.query(
+        'DELETE FROM payout_accounts WHERE id = $1 AND account_id = $2',
+        [id, req.account.id]
+      );
+      if (!del.rowCount) return bad(res, 404, 'payout_account_not_found');
+      res.json({ ok: true, deleted: true });
+    } catch (e) {
+      console.error('payout-account delete error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
@@ -522,17 +654,34 @@ function router() {
     }
   });
 
-  // ---------- withdrawals (Cash only, min 30 XP, owner approval required) ----------
+  // ---------- withdrawals (Cash only, min 30 XP, two-step: PIN, then
+  // member OTP by email, then the request enters owner approval) ----------
   r.post('/withdraw', needMember, async (req, res) => {
-    const method = ['jazzcash', 'easypaisa', 'bank'].includes(req.body.method) ? req.body.method : 'jazzcash';
-    const accountNumber = String(req.body.accountNumber || '').trim();
     const amount = Math.floor(num(req.body.amount));
-    if (accountNumber.length < 10 || accountNumber.length > 20) return bad(res, 400, 'account_number_invalid');
     if (!amount || amount < 30) return bad(res, 400, 'min_30_xp');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       const pinCheck = await checkMoneyPin(pool, req, a);
       if (pinCheck.error) return bad(res, pinCheck.status, pinCheck.error, { attemptsLeft: pinCheck.attemptsLeft, blocked: pinCheck.blocked });
+      // 24h lock after a PIN change: no withdrawal at all.
+      const lock = pinChangeLock(a);
+      if (lock.locked) return bad(res, 403, 'withdraw_locked', { unlockAt: lock.unlockAt });
+      // Resolve method + number: a saved payout account wins; otherwise the
+      // caller supplies method + account number directly (old clients).
+      let method = String(req.body.method || '').toLowerCase();
+      let accountNumber = String(req.body.accountNumber || '').trim();
+      const payoutAccountId = parseInt(req.body.payoutAccountId, 10);
+      if (payoutAccountId) {
+        const pa = await pool.query(
+          'SELECT * FROM payout_accounts WHERE id = $1 AND account_id = $2',
+          [payoutAccountId, a.id]
+        );
+        if (!pa.rows.length) return bad(res, 400, 'payout_account_not_found');
+        method = pa.rows[0].method;
+        accountNumber = pa.rows[0].number;
+      }
+      if (!WITHDRAW_METHODS.includes(method)) method = 'jazzcash';
+      if (accountNumber.length < 10 || accountNumber.length > 20) return bad(res, 400, 'account_number_invalid');
       const hold = await pendingWithdrawHold(pool, a.id);
       if (num(a.cash_xp) < amount + hold) return bad(res, 400, 'insufficient_cash');
       const xp = await getXpPrice(pool);
@@ -540,14 +689,59 @@ function router() {
       const otp = auth.newCode();
       const ins = await pool.query(
         `INSERT INTO withdrawals (account_id, method, account_number, amount_xp, amount_pkr, status, otp_code, otp_expires_at)
-         VALUES ($1,$2,$3,$4,$5,'pending',$6, now() + interval '24 hours') RETURNING id`,
+         VALUES ($1,$2,$3,$4,$5,'awaiting_member_otp',$6, now() + interval '24 hours') RETURNING id`,
         [a.id, method, accountNumber, amount, amountPkr, otp]
       );
-      // The OTP is delivered to the owner by SMS in the real system. In this
-      // build there is no SMS gateway: the code is shown in the owner panel.
-      res.json({ ok: true, withdrawalId: ins.rows[0].id, status: 'pending', message: 'withdrawal_pending_owner_approval' });
+      // Member OTP (email): the member enters it to place the request.
+      // Any previous unused withdrawal OTP for this account is superseded.
+      await pool.query(
+        "UPDATE verification_codes SET used = TRUE WHERE account_id = $1 AND purpose = 'withdrawal' AND used = FALSE",
+        [a.id]
+      );
+      const memberCode = auth.newCode();
+      await pool.query(
+        `INSERT INTO verification_codes (account_id, code, channel, purpose, expires_at)
+         VALUES ($1,$2,'email','withdrawal', now() + interval '15 minutes')`,
+        [a.id, memberCode]
+      );
+      const emailSent = await emailCodeIfEmailChannel(a.email, memberCode, 'email', 'withdrawal');
+      res.json({ ok: true, withdrawalId: ins.rows[0].id, status: 'awaiting_member_otp', emailSent, message: 'withdrawal_otp_sent' });
     } catch (e) {
       console.error('withdraw error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Confirm a withdrawal with the member OTP emailed to the account.
+  // Only then does the request become 'pending' for owner approval.
+  r.post('/withdraw/confirm', needMember, async (req, res) => {
+    const code = String(req.body.code || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    if (!code) return bad(res, 400, 'invalid_input');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      if (email && email !== a.email) return bad(res, 400, 'invalid_input');
+      const lock = pinChangeLock(a);
+      if (lock.locked) return bad(res, 403, 'withdraw_locked', { unlockAt: lock.unlockAt });
+      const wd = await pool.query(
+        "SELECT * FROM withdrawals WHERE account_id = $1 AND status = 'awaiting_member_otp' ORDER BY requested_at DESC LIMIT 1",
+        [a.id]
+      );
+      if (!wd.rows.length) return bad(res, 400, 'no_pending_withdrawal');
+      const vc = await pool.query(
+        `SELECT * FROM verification_codes WHERE account_id = $1 AND purpose = 'withdrawal'
+         AND used = FALSE AND expires_at > now() ORDER BY created_at DESC LIMIT 1`,
+        [a.id]
+      );
+      if (!vc.rows.length) return bad(res, 400, 'code_expired');
+      if (vc.rows[0].code !== code) return bad(res, 400, 'code_wrong');
+      await withTx(async (c) => {
+        await c.query('UPDATE verification_codes SET used = TRUE WHERE id = $1', [vc.rows[0].id]);
+        await c.query("UPDATE withdrawals SET status = 'pending' WHERE id = $1", [wd.rows[0].id]);
+      });
+      res.json({ ok: true, withdrawalId: wd.rows[0].id, status: 'pending', message: 'withdrawal_pending_owner_approval' });
+    } catch (e) {
+      console.error('withdraw-confirm error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });

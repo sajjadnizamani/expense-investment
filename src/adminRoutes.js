@@ -47,7 +47,14 @@ function router() {
   // Overview: stats, accounts, pending codes, pending withdrawals, purchases.
   r.get('/overview', needOwner, async (req, res) => {
     try {
-      const [counts, accounts, codes, wds, purs, led, miles] = await Promise.all([
+      // Today's withdrawals use the Pakistan day boundary (PKT = UTC+5,
+      // no DST). The range is computed in JS so the query works on both
+      // Postgres and the pg-mem test database.
+      const now = new Date();
+      const pkt = new Date(now.getTime() + 5 * 60 * 60 * 1000);
+      const dayStart = new Date(Date.UTC(pkt.getUTCFullYear(), pkt.getUTCMonth(), pkt.getUTCDate(), 0, 0, 0) - 5 * 60 * 60 * 1000);
+      const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
+      const [counts, accounts, codes, wds, purs, led, miles, today] = await Promise.all([
         pool.query(`SELECT
           (SELECT COUNT(*) FROM accounts) AS accounts,
           (SELECT COUNT(*) FROM accounts WHERE verified) AS verified,
@@ -81,10 +88,24 @@ function router() {
           `SELECT m.*, a.name, a.email FROM milestone_payouts m JOIN accounts a ON a.id = m.account_id
            ORDER BY m.created_at DESC`
         ),
+        pool.query(
+          `SELECT
+             (SELECT COUNT(*) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_count,
+             (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_xp,
+             (SELECT COALESCE(SUM(amount_pkr),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_pkr,
+             (SELECT COUNT(*) FROM withdrawals WHERE status = 'pending' AND requested_at >= $1 AND requested_at < $2) AS today_pending_count`,
+          [dayStart.toISOString(), dayEnd.toISOString()]
+        ),
       ]);
       res.json({
         ok: true,
         counts: counts.rows[0],
+        todayWithdrawals: {
+          sentCount: Number(today.rows[0].today_sent_count),
+          sentXp: num(today.rows[0].today_sent_xp),
+          sentPkr: num(today.rows[0].today_sent_pkr),
+          pendingCount: Number(today.rows[0].today_pending_count),
+        },
         accounts: accounts.rows,
         pendingCodes: codes.rows,
         pendingWithdrawals: wds.rows,
@@ -228,6 +249,20 @@ function router() {
         await c.query("UPDATE withdrawals SET status = 'sent', decided_at = now() WHERE id = $1", [withdrawalId]);
         await ledger(c, a.id, 'withdrawal_sent', -num(wd.amount_xp), 'cash', cashAfter,
           'Withdrawal sent via ' + wd.method + ' to ' + wd.account_number + (directAtm ? ' (direct ATM, $15 fee)' : ''), 'withdrawal', withdrawalId);
+        if (feeXp) {
+          await ledger(c, a.id, 'withdrawal_fee', -feeXp, 'cash', cashAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);
+        }
+        // Withdrawn coins go to the root (owner) account's ATM — same
+        // wallet as the one-time ATM->Cash fee. This is behind the scenes:
+        // the member's screen never says the tokens go to the owner.
+        const root = await c.query('SELECT id, atm_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
+        if (root.rows.length) {
+          const rootCredit = round2(num(wd.amount_xp) + feeXp);
+          const rootAfter = round2(num(root.rows[0].atm_xp) + rootCredit);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+          await ledger(c, root.rows[0].id, 'withdrawal_in', rootCredit, 'atm', rootAfter,
+            'Withdrawal received from ' + a.name, 'withdrawal', withdrawalId);
+        }
         return {
           method: wd.method,
           accountNumber: wd.account_number,

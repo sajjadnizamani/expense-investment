@@ -110,9 +110,12 @@ Public: `GET /health`, `GET /token-price`, `GET /gold-market`,
 `POST /register`, `POST /verify`, `POST /resend-code`, `POST /login`.
 
 Member (header `Authorization: Bearer <token>`): `GET /me`,
+`GET /resolve-account`, `POST /change-pin`,
+`POST /payout-accounts`, `GET /payout-accounts`,
+`DELETE /payout-accounts/:id`,
 `POST /move-to-cash`, `POST /send-tokens`, `POST /token-purchase`,
 `GET /purchases`, `POST /buy-gold`, `POST /sell-gold`, `POST /wheel`,
-`POST /withdraw`, `GET /withdrawals`, `GET /ledger`.
+`POST /withdraw`, `POST /withdraw/confirm`, `GET /withdrawals`, `GET /ledger`.
 
 Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /login`, `GET /overview`, `POST /create-account`,
@@ -123,10 +126,14 @@ Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 
 ## Honest limits of this build
 
-- **No SMS gateway.** Verification codes and withdrawal OTPs are shown
-  in the owner panel; the owner forwards them. In the real system the
-  OTP is delivered to the owner's JazzCash mobile number by SMS — that
-  needs a paid SMS gateway (see DEPLOY.md).
+- **Email OTP (free, Gmail SMTP).** Registration codes (channel
+  'email') and withdrawal member OTPs are emailed automatically when
+  `SMTP_USER` + `SMTP_PASS` (a Gmail app password) are set in the host
+  environment. Without them the app still works: codes appear in the
+  owner panel and the owner forwards them by hand.
+- **No SMS / WhatsApp gateway.** SMS and WhatsApp codes are still
+  forwarded by the owner from the panel. Automatic SMS/WhatsApp
+  delivery needs a paid gateway (see DEPLOY.md).
 - **No JazzCash / Easypaisa payout API.** The one-click approval marks a
   withdrawal as Sent and records the receipt. Moving real rupees needs a
   merchant payout account + funded wallet (see DEPLOY.md).

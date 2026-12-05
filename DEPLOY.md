@@ -126,6 +126,16 @@ container). No code change is needed beyond what is already in the repo.
    - `ADMIN_PIN` = choose the owner PIN (4–8 digits). No default;
      never stored in code — only here.
    - `NODE_ENV` = `production`
+   - `SMTP_USER` + `SMTP_PASS` = **optional, for automatic email OTPs**
+     (registration codes on the email channel + withdrawal member OTPs).
+     Without them the app still works — codes appear in the owner panel
+     and the owner forwards them by hand. To enable: use a Gmail
+     address as `SMTP_USER`, and as `SMTP_PASS` a Gmail **app password**
+     (NOT the Gmail login password): Google Account → Security →
+     2-Step Verification → App passwords → create one for "Mail" →
+     copy the 16-character code (no spaces). `SMTP_HOST` defaults to
+     `smtp.gmail.com`, `SMTP_PORT` to `587`. SMS / WhatsApp codes stay
+     owner-forward: automatic SMS/WhatsApp needs a paid gateway.
 4. **Deploy**. Vercel gives a free `*.vercel.app` address, e.g.
    `https://expense-investment.vercel.app`.
 

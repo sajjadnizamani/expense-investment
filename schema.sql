@@ -20,9 +20,11 @@ CREATE TABLE IF NOT EXISTS accounts (
   failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
   last_ip TEXT NOT NULL DEFAULT '',
   milestone_reached BOOLEAN NOT NULL DEFAULT FALSE,
+  pin_changed_at TIMESTAMPTZ, -- NULL = PIN never changed; withdrawals are locked for 24h after a change
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   verified_at TIMESTAMPTZ
 );
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pin_changed_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_accounts_referred_by ON accounts(referred_by_id);
 CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);
 
@@ -31,12 +33,25 @@ CREATE TABLE IF NOT EXISTS verification_codes (
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   code TEXT NOT NULL,
   channel TEXT NOT NULL DEFAULT 'sms', -- sms | whatsapp | email
-  purpose TEXT NOT NULL DEFAULT 'register', -- register | withdraw_otp
+  purpose TEXT NOT NULL DEFAULT 'register', -- register | withdrawal
   expires_at TIMESTAMPTZ NOT NULL,
   used BOOLEAN NOT NULL DEFAULT FALSE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_codes_account ON verification_codes(account_id, used, expires_at);
+
+-- Saved payout accounts for withdrawals (JazzCash / Easypaisa / Sadapay /
+-- bank). Saving one requires the member PIN (server-side check) — that PIN
+-- check IS the ownership confirmation ("yes, this is my account").
+CREATE TABLE IF NOT EXISTS payout_accounts (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  method TEXT NOT NULL, -- jazzcash | easypaisa | sadapay | bank
+  number TEXT NOT NULL,
+  verified BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_payout_account ON payout_accounts(account_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS sessions (
   id SERIAL PRIMARY KEY,
@@ -51,7 +66,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE TABLE IF NOT EXISTS token_ledger (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | trade_buy | trade_sell | wheel_bet | wheel_win | withdrawal_sent | clawback | milestone_payout
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | trade_buy | trade_sell | wheel_bet | wheel_win | withdrawal_sent | withdrawal_in | withdrawal_fee | clawback | milestone_payout
   amount NUMERIC(18,2) NOT NULL,
   wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
   balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
@@ -85,11 +100,11 @@ CREATE TABLE IF NOT EXISTS token_purchases (
 CREATE TABLE IF NOT EXISTS withdrawals (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  method TEXT NOT NULL, -- jazzcash | easypaisa | bank
+  method TEXT NOT NULL, -- jazzcash | easypaisa | sadapay | bank
   account_number TEXT NOT NULL,
   amount_xp NUMERIC(18,2) NOT NULL,
   amount_pkr NUMERIC(18,2) NOT NULL DEFAULT 0,
-  status TEXT NOT NULL DEFAULT 'pending', -- pending | sent | rejected
+  status TEXT NOT NULL DEFAULT 'pending', -- awaiting_member_otp | pending | sent | rejected
   otp_code TEXT NOT NULL DEFAULT '',
   otp_expires_at TIMESTAMPTZ,
   requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
