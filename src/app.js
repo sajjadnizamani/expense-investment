@@ -1,0 +1,53 @@
+// Express app factory. createApp(pool) builds the app without listening,
+// so tests can import it and run it on an ephemeral port.
+const express = require('express');
+const path = require('path');
+const memberRoutes = require('./routes');
+const ownerRoutes = require('./adminRoutes');
+
+function createApp(pool) {
+  const app = express();
+  app.set('trust proxy', 1); // Render terminates TLS and sets X-Forwarded-For
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+  app.use(express.json({ limit: '100kb' }));
+
+  // Tiny in-memory rate limiter (per IP, API only). Keeps brute-force PIN
+  // attempts expensive without any extra dependency.
+  const hits = new Map();
+  app.use('/api', (req, res, next) => {
+    const now = Date.now();
+    const key = req.ip || 'unknown';
+    const rec = hits.get(key) || { count: 0, reset: now + 60 * 1000 };
+    if (now > rec.reset) {
+      rec.count = 0;
+      rec.reset = now + 60 * 1000;
+    }
+    rec.count += 1;
+    hits.set(key, rec);
+    if (rec.count > 120) return res.status(429).json({ ok: false, error: 'rate_limited' });
+    next();
+  });
+
+  app.get('/api/health', (req, res) => res.json({ ok: true, time: new Date().toISOString() }));
+  app.use('/api', memberRoutes());
+  app.use('/api/owner', ownerRoutes());
+
+  // Static frontend (single-page app).
+  app.use(express.static(path.join(__dirname, '..', 'public')));
+  app.get('/', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+  app.use((req, res) => res.status(404).json({ ok: false, error: 'not_found' }));
+  // eslint-disable-next-line no-unused-vars
+  app.use((err, req, res, next) => {
+    console.error('unhandled error', err && err.message);
+    res.status(500).json({ ok: false, error: 'server_error' });
+  });
+  return app;
+}
+
+module.exports = { createApp };

@@ -1,0 +1,159 @@
+-- Expense investment app — PostgreSQL schema
+-- Run once against the database (Supabase SQL Editor, or psql).
+-- Safe to re-run: every statement is IF NOT EXISTS / OR REPLACE style.
+-- Money is stored as NUMERIC(18,2) XP. No secrets are stored here.
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  phone TEXT NOT NULL DEFAULT '',
+  pin_hash TEXT NOT NULL,
+  referral_code TEXT NOT NULL UNIQUE,
+  referred_by_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+  verified BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'active', -- active | suspended | ended | blocked
+  atm_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  cash_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  gold_grams NUMERIC(18,4) NOT NULL DEFAULT 0,
+  fee_unlocked BOOLEAN NOT NULL DEFAULT FALSE,
+  failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
+  last_ip TEXT NOT NULL DEFAULT '',
+  milestone_reached BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  verified_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_accounts_referred_by ON accounts(referred_by_id);
+CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);
+
+CREATE TABLE IF NOT EXISTS verification_codes (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  channel TEXT NOT NULL DEFAULT 'sms', -- sms | whatsapp | email
+  purpose TEXT NOT NULL DEFAULT 'register', -- register | withdraw_otp
+  expires_at TIMESTAMPTZ NOT NULL,
+  used BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_codes_account ON verification_codes(account_id, used, expires_at);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+  token TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL DEFAULT 'member', -- member | owner
+  expires_at TIMESTAMPTZ NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
+
+CREATE TABLE IF NOT EXISTS token_ledger (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | trade_buy | trade_sell | wheel_bet | wheel_win | withdrawal_sent | clawback | milestone_payout
+  amount NUMERIC(18,2) NOT NULL,
+  wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
+  balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '',
+  ref_type TEXT,
+  ref_id INTEGER,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_account ON token_ledger(account_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS transfers (
+  id SERIAL PRIMARY KEY,
+  from_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  to_account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  amount NUMERIC(18,2) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS token_purchases (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  amount_xp NUMERIC(18,2) NOT NULL,
+  amount_pkr NUMERIC(18,2) NOT NULL DEFAULT 0,
+  method TEXT NOT NULL DEFAULT 'jazzcash', -- jazzcash | easypaisa | bank
+  receipt_ref TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS withdrawals (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  method TEXT NOT NULL, -- jazzcash | easypaisa | bank
+  account_number TEXT NOT NULL,
+  amount_xp NUMERIC(18,2) NOT NULL,
+  amount_pkr NUMERIC(18,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | sent | rejected
+  otp_code TEXT NOT NULL DEFAULT '',
+  otp_expires_at TIMESTAMPTZ,
+  requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status, requested_at DESC);
+
+CREATE TABLE IF NOT EXISTS trades (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  side TEXT NOT NULL, -- buy | sell
+  grams NUMERIC(18,4) NOT NULL,
+  price_per_gram_xp NUMERIC(18,2) NOT NULL,
+  total_xp NUMERIC(18,2) NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS wheel_spins (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  pick INTEGER NOT NULL,
+  result INTEGER NOT NULL,
+  bet_xp NUMERIC(18,2) NOT NULL,
+  payout_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  won BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS gold_prices (
+  id SERIAL PRIMARY KEY,
+  price_usd_per_oz NUMERIC(18,2) NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_gold_fetched ON gold_prices(fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS price_cache (
+  key TEXT PRIMARY KEY,
+  value_json JSONB NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS milestone_payouts (
+  id SERIAL PRIMARY KEY,
+  account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  bonus_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  investment_back_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  auto_withdrawn_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'pending', -- pending | paid
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  paid_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS owner_actions (
+  id SERIAL PRIMARY KEY,
+  action TEXT NOT NULL,
+  target_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+  detail JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS ip_blocks (
+  ip TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  blocked_until TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);

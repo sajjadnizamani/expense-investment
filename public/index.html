@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Expense Investment — XP Token Network</title>
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <div class="coin">XP</div>
+      <div>
+        <h1 id="brandTitle">Expense Investment</h1>
+        <small>XP Token Network</small>
+      </div>
+    </div>
+    <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
+  </header>
+
+  <nav class="tabs" id="navTabs">
+    <button data-view="home" class="active">Home</button>
+    <button data-view="account">My Account</button>
+    <button data-view="wallet">XP Wallet</button>
+    <button data-view="trading">Trading</button>
+    <button data-view="wheel">Lucky Wheel</button>
+    <button data-view="referral">Referral</button>
+    <button data-view="withdraw">Withdraw</button>
+    <button data-view="verify">Verify</button>
+  </nav>
+
+  <div id="msg" class="notice" style="display:none"></div>
+
+  <!-- HOME -->
+  <section class="view active" id="view-home">
+    <div class="grid">
+      <div class="card">
+        <h2>Welcome to Expense Investment</h2>
+        <p>1 XP = 1 yuan (live rate) + 25. <span class="muted">Prices update live; if a source is unreachable the last saved price is shown and marked.</span></p>
+        <div class="kv"><span>XP price</span><b class="xp" id="homeXpPrice">—</b></div>
+        <div class="kv"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
+        <div class="kv"><span>Gold (USD / oz)</span><b id="homeGold">—</b></div>
+        <div class="kv"><span>Gold (XP / gram)</span><b id="homeGoldXp">—</b></div>
+        <p class="muted" id="priceNote"></p>
+      </div>
+      <div class="card" id="authCard">
+        <h2 id="authTitle">Login</h2>
+        <div id="loginBox">
+          <label>Email</label>
+          <input id="loginEmail" type="email" placeholder="you@example.com" autocomplete="email">
+          <label>PIN (4–8 digits)</label>
+          <input id="loginPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <button class="btn" id="loginBtn">Login</button>
+          <p class="muted">No account yet? <a href="#" id="showRegister">Register with a referral code</a></p>
+        </div>
+        <div id="registerBox" style="display:none">
+          <label>Full name</label>
+          <input id="regName" type="text" placeholder="Your name">
+          <label>Email</label>
+          <input id="regEmail" type="email" placeholder="you@example.com">
+          <label>Mobile (WhatsApp / SMS)</label>
+          <input id="regPhone" type="tel" placeholder="03XXXXXXXXX">
+          <label>PIN (4–8 digits)</label>
+          <input id="regPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <label>Referral code (required)</label>
+          <input id="regRef" type="text" placeholder="EXP-XXXXXX">
+          <label>Code channel</label>
+          <select id="regChannel">
+            <option value="sms">SMS</option>
+            <option value="whatsapp">WhatsApp</option>
+            <option value="email">Email</option>
+          </select>
+          <button class="btn" id="registerBtn">Register</button>
+          <p class="muted">After registering, your 6-digit code is forwarded to you by the owner (WhatsApp / SMS / Email). Enter it on the Verify page. Codes are valid for 15 minutes.</p>
+          <p class="muted"><a href="#" id="showLogin">Back to login</a></p>
+        </div>
+        <div id="accountChip" style="display:none">
+          <p>Logged in as <b id="chipName"></b></p>
+          <p class="muted" id="chipEmail"></p>
+          <button class="btn ghost" id="logoutBtn">Logout</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card">
+        <h3>Your balances</h3>
+        <div class="kv"><span>ATM</span><b class="xp" id="homeAtm">—</b></div>
+        <div class="kv"><span>Cash</span><b class="xp" id="homeCash">—</b></div>
+        <div class="kv"><span>Gold held</span><b id="homeGoldHeld">—</b></div>
+        <div class="kv"><span>Account</span><b id="homeStatus">—</b></div>
+      </div>
+      <div class="card">
+        <h3>How it works</h3>
+        <p>• Active tokens sit in <b>ATM</b>. Referral bonus arrives in <b>Cash</b>.</p>
+        <p>• Withdraw is always from <b>Cash</b>, minimum <b>30 XP</b>.</p>
+        <p>• ATM → Cash is free when Cash holds 30 XP or you have 3 verified referrals — otherwise a one-time 15 XP fee unlocks it.</p>
+        <p>• Every transfer lands in the receiver's <b>ATM</b>.</p>
+        <p>• Trade Gold vs XP, spin the Lucky Wheel, and invite with your referral code — 10 XP per verified referral.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- MY ACCOUNT -->
+  <section class="view" id="view-account">
+    <div class="grid">
+      <div class="card">
+        <h2>My Account</h2>
+        <div id="accountInfo"><p class="muted">Login to see your account.</p></div>
+        <div id="verifyInline" style="display:none">
+          <div class="notice">Your account is not verified yet. Enter the 6-digit code forwarded to you.</div>
+          <label>Email</label><input id="vEmail" type="email">
+          <label>Code</label><input id="vCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+          <button class="btn" id="verifyBtn">Verify</button>
+          <button class="btn ghost" id="resendBtn">Send a new code</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Recent activity</h3>
+        <ul class="list" id="ledgerList"><li class="muted">Login to see activity.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- WALLET -->
+  <section class="view" id="view-wallet">
+    <div class="grid">
+      <div class="card">
+        <h2>XP Wallet</h2>
+        <div class="kv"><span>ATM Balance</span><b class="xp" id="wAtm">—</b></div>
+        <div class="kv"><span>Cash Wallet</span><b class="xp" id="wCash">—</b></div>
+        <div class="kv"><span>Total Remaining (PKR)</span><b id="wRemaining">—</b></div>
+        <h3 style="margin-top:16px">Move ATM → Cash</h3>
+        <p class="muted" id="moveRule">Minimum 30 XP.</p>
+        <label>Amount (XP)</label>
+        <input id="moveAmount" type="number" min="30" step="1" placeholder="30">
+        <label>Your PIN</label>
+        <input id="movePin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn" id="moveBtn">Move to Cash</button>
+      </div>
+      <div class="card">
+        <h3>Send XP to another account</h3>
+        <p class="muted">Sent XP lands directly in the receiver's ATM.</p>
+        <label>Receiver (referral code or email)</label>
+        <input id="sendTo" type="text" placeholder="EXP-XXXXXX or email">
+        <label>Amount (XP)</label>
+        <input id="sendAmount" type="number" min="1" step="1" placeholder="10">
+        <label>Your PIN</label>
+        <input id="sendPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn teal" id="sendBtn">Send XP</button>
+        <h3 style="margin-top:20px">Buy XP</h3>
+        <p class="muted">Pay by JazzCash / Easypaisa / bank, submit your receipt reference. XP is issued to your ATM after the owner verifies the payment.</p>
+        <label>Amount (XP, min 10)</label>
+        <input id="buyAmount" type="number" min="10" step="1" placeholder="100">
+        <label>Amount paid (PKR)</label>
+        <input id="buyPkr" type="number" min="0" step="1" placeholder="0">
+        <label>Payment method</label>
+        <select id="buyMethod">
+          <option value="jazzcash">JazzCash</option>
+          <option value="easypaisa">Easypaisa</option>
+          <option value="bank">Bank</option>
+        </select>
+        <label>Receipt / transaction reference</label>
+        <input id="buyReceipt" type="text" placeholder="Trx ID or receipt no.">
+        <button class="btn gold" id="buyBtn">Submit purchase</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TRADING -->
+  <section class="view" id="view-trading">
+    <div class="grid">
+      <div class="card">
+        <h2>Gold vs XP Trading</h2>
+        <div class="kv"><span>Gold spot (USD / oz)</span><b id="tGold">—</b></div>
+        <div class="kv"><span>Price (XP / gram)</span><b class="xp" id="tXpGram">—</b></div>
+        <div class="kv"><span>Your gold</span><b id="tHeld">—</b></div>
+        <p class="muted" id="tNote">Candles are built from live spot prices sampled by this server; history grows over time.</p>
+        <canvas class="chart" id="goldChart" width="600" height="180"></canvas>
+      </div>
+      <div class="card">
+        <h3>Buy gold</h3>
+        <label>Grams (min 0.1)</label>
+        <input id="buyGrams" type="number" min="0.1" step="0.1" placeholder="1">
+        <button class="btn" id="buyGoldBtn">Buy gold with XP</button>
+        <h3 style="margin-top:20px">Sell gold</h3>
+        <label>Grams (min 0.1)</label>
+        <input id="sellGrams" type="number" min="0.1" step="0.1" placeholder="1">
+        <button class="btn gold" id="sellGoldBtn">Sell gold for XP</button>
+        <p class="muted">Trading is real: profit and loss change your balance with the live price.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- WHEEL -->
+  <section class="view" id="view-wheel">
+    <div class="grid">
+      <div class="card">
+        <h2>Lucky Wheel</h2>
+        <p class="muted">Pick a number 0–9. If the pin lands on your number, your bet becomes <b>10x</b>. Otherwise the bet is lost. Minimum bet 2 XP.</p>
+        <div class="wheel-grid" id="wheelGrid"></div>
+        <label>Bet (XP, min 2)</label>
+        <input id="wheelBet" type="number" min="2" step="1" placeholder="2">
+        <button class="btn gold" id="spinBtn">Spin the Wheel</button>
+        <div class="wheel-result" id="wheelResult"></div>
+      </div>
+      <div class="card">
+        <h3>Your recent spins</h3>
+        <ul class="list" id="spinList"><li class="muted">No spins yet.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- REFERRAL -->
+  <section class="view" id="view-referral">
+    <div class="grid">
+      <div class="card">
+        <h2>Referral System</h2>
+        <p>Your referral code:</p>
+        <p class="big xp" id="myRefCode">—</p>
+        <p class="muted">Share this code. Every new account that registers with it and verifies earns you <b>10 XP</b> in Cash. Every account shows how many accounts were referred through it, with their names.</p>
+        <div class="kv"><span>Verified referrals</span><b id="refCount">—</b></div>
+        <div class="kv"><span>Milestone (15 referrals)</span><b id="refMilestone">—</b></div>
+        <p class="muted">At 15 verified referrals your account life ends: bonus plus your own investment back is paid, and a new account is needed to earn referral profit again.</p>
+      </div>
+      <div class="card">
+        <h3>Accounts referred by you</h3>
+        <ul class="list" id="refList"><li class="muted">Login to see your referrals.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- WITHDRAW -->
+  <section class="view" id="view-withdraw">
+    <div class="grid">
+      <div class="card">
+        <h2>Withdraw</h2>
+        <p class="muted">Withdraw is always from Cash, minimum 30 XP. Direct ATM withdrawal carries a $15 fee.</p>
+        <label>Method</label>
+        <select id="wdMethod">
+          <option value="jazzcash">JazzCash</option>
+          <option value="easypaisa">Easypaisa</option>
+          <option value="bank">Bank</option>
+        </select>
+        <label>Account number</label>
+        <input id="wdNumber" type="text" placeholder="JazzCash / Easypaisa number or bank account">
+        <label>Amount (XP, min 30)</label>
+        <input id="wdAmount" type="number" min="30" step="1" placeholder="30">
+        <label>Your PIN</label>
+        <input id="wdPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn" id="wdBtn">Withdraw</button>
+      </div>
+      <div class="card">
+        <h3>My withdrawal requests</h3>
+        <ul class="list" id="wdList"><li class="muted">Login to see your requests.</li></ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- VERIFY -->
+  <section class="view" id="view-verify">
+    <div class="grid">
+      <div class="card">
+        <h2>Verify an Account</h2>
+        <p class="muted">Enter the 6-digit code forwarded to you (WhatsApp / SMS / Email). Codes are valid for 15 minutes.</p>
+        <label>Email</label>
+        <input id="verifyEmail" type="email" placeholder="you@example.com">
+        <label>Code</label>
+        <input id="verifyCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+        <label>Channel for a new code</label>
+        <select id="verifyChannel">
+          <option value="sms">SMS</option>
+          <option value="whatsapp">WhatsApp</option>
+          <option value="email">Email</option>
+        </select>
+        <div class="btn-row">
+          <button class="btn" id="verifyPageBtn">Verify</button>
+          <button class="btn ghost" id="verifyResendBtn">Send a new code</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Why verify?</h3>
+        <p>Verification activates your account and credits your referrer with 10 XP. Without verification you cannot move, trade or withdraw.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- OWNER (hidden: opens only by tapping the title 5 times) -->
+  <section class="view" id="view-owner">
+    <div class="grid">
+      <div class="card">
+        <h2>Owner Panel</h2>
+        <div id="ownerLoginBox">
+          <p class="muted">Enter the owner PIN to open this panel.</p>
+          <label>Owner PIN</label>
+          <input id="ownerPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <button class="btn" id="ownerLoginBtn">Open panel</button>
+          <p class="muted" id="ownerPinNote"></p>
+        </div>
+        <div id="ownerBody" style="display:none">
+          <div class="notice">Real-system note: withdrawal OTPs are delivered to the owner's JazzCash mobile number by SMS. This build has no SMS gateway, so each request's code is shown in the Pending Withdrawals card below — tap the code once to approve and send. That tap is the one-click approval.</div>
+          <div class="kv"><span>Accounts</span><b id="oAccounts">—</b></div>
+          <div class="kv"><span>Verified</span><b id="oVerified">—</b></div>
+          <div class="kv"><span>Total ATM (XP)</span><b id="oAtm">—</b></div>
+          <div class="kv"><span>Total Cash (XP)</span><b id="oCash">—</b></div>
+          <div class="kv"><span>Pending withdrawals</span><b id="oPendWd">—</b></div>
+          <div class="kv"><span>Pending purchases</span><b id="oPendPur">—</b></div>
+          <button class="btn ghost" id="ownerRefreshBtn">Refresh</button>
+          <button class="btn ghost" id="ownerLogoutBtn">Close panel</button>
+        </div>
+      </div>
+      <div class="card" id="ownerCodesCard" style="display:none">
+        <h3>Pending codes</h3>
+        <p class="muted">Forward each code to the member (WhatsApp / SMS / Email). Codes are valid for 15 minutes.</p>
+        <div id="ownerCodes"></div>
+      </div>
+    </div>
+    <div class="grid" id="ownerPanels" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>Pending withdrawals — tap a code to approve &amp; send</h3>
+        <div id="ownerWithdrawals"></div>
+      </div>
+      <div class="card">
+        <h3>Pending token purchases</h3>
+        <div id="ownerPurchases"></div>
+      </div>
+    </div>
+    <div class="grid" id="ownerPanels2" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>Create account</h3>
+        <label>Name</label><input id="ocName" type="text" placeholder="Full name">
+        <label>Email</label><input id="ocEmail" type="email" placeholder="you@example.com">
+        <label>Mobile</label><input id="ocPhone" type="tel" placeholder="03XXXXXXXXX">
+        <label>PIN (4–8 digits)</label><input id="ocPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <label>Referral code (optional — e.g. EXP-6CV2E3 for the root account)</label><input id="ocRef" type="text" placeholder="Leave blank to auto-generate">
+        <button class="btn" id="ocBtn">Create account</button>
+      </div>
+      <div class="card">
+        <h3>Issue XP</h3>
+        <label>Member email</label><input id="itEmail" type="email" placeholder="member@example.com">
+        <label>Amount (XP)</label><input id="itAmount" type="number" min="1" step="1" placeholder="100">
+        <label>Wallet</label>
+        <select id="itWallet"><option value="atm">ATM</option><option value="cash">Cash</option></select>
+        <label>Note</label><input id="itNote" type="text" placeholder="Issued by owner">
+        <button class="btn gold" id="itBtn">Issue XP</button>
+      </div>
+    </div>
+    <div class="grid" id="ownerPanels3" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>Accounts</h3>
+        <div id="ownerAccounts" style="overflow-x:auto"></div>
+      </div>
+      <div class="card">
+        <h3>Milestones &amp; ledger</h3>
+        <div id="ownerMilestones"></div>
+        <h3 style="margin-top:16px">Recent ledger</h3>
+        <div id="ownerLedger" style="max-height:300px;overflow-y:auto"></div>
+      </div>
+    </div>
+  </section>
+
+  <footer>Expense Investment — XP Token Network. 1 XP = 1 yuan (live) + 25.</footer>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,106 @@
+// Auth helpers: PIN hashing, sessions, PIN-block security.
+// The owner's PIN is NEVER stored in code or in the database. It comes only
+// from the ADMIN_PIN environment variable (set in Render -> Environment).
+// It is hashed in memory at boot and never logged.
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+
+let ownerPinHash = null; // bcrypt hash of ADMIN_PIN, memory only
+let ownerPinChecked = false;
+
+function getOwnerPinHash() {
+  if (!ownerPinChecked) {
+    ownerPinChecked = true;
+    const pin = process.env.ADMIN_PIN;
+    if (pin) ownerPinHash = bcrypt.hashSync(pin, 10);
+  }
+  return ownerPinHash;
+}
+
+function ownerPinConfigured() {
+  return !!getOwnerPinHash();
+}
+
+async function hashPin(pin) {
+  return bcrypt.hash(pin, 10);
+}
+
+async function verifyPin(pin, hash) {
+  if (!pin || !hash) return false;
+  return bcrypt.compare(pin, hash);
+}
+
+function newToken() {
+  return crypto.randomBytes(32).toString('hex');
+}
+
+function newCode() {
+  // 6-digit code, first digit never 0.
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+function newReferralCode() {
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let out = '';
+  for (let i = 0; i < 6; i++) out += chars[crypto.randomInt(chars.length)];
+  return 'EXP-' + out;
+}
+
+async function createSession(pool, accountId, kind, days = 30) {
+  const token = newToken();
+  const expires = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+  await pool.query(
+    'INSERT INTO sessions (account_id, token, kind, expires_at) VALUES ($1, $2, $3, $4)',
+    [accountId, token, kind, expires]
+  );
+  return token;
+}
+
+async function lookupSession(pool, token, kind) {
+  if (!token) return null;
+  const r = await pool.query(
+    `SELECT s.*, a.* FROM sessions s
+     LEFT JOIN accounts a ON a.id = s.account_id
+     WHERE s.token = $1 AND s.kind = $2 AND s.expires_at > now()`,
+    [token, kind]
+  );
+  if (!r.rows.length) return null;
+  return r.rows[0];
+}
+
+function bearer(req) {
+  const h = req.headers.authorization || '';
+  return h.startsWith('Bearer ') ? h.slice(7) : null;
+}
+
+function requireMember(pool) {
+  return async (req, res, next) => {
+    const s = await lookupSession(pool, bearer(req), 'member');
+    if (!s || !s.id) return res.status(401).json({ ok: false, error: 'login_required' });
+    req.account = s;
+    next();
+  };
+}
+
+function requireOwner(pool) {
+  return async (req, res, next) => {
+    const s = await lookupSession(pool, bearer(req), 'owner');
+    if (!s) return res.status(401).json({ ok: false, error: 'owner_login_required' });
+    req.ownerSession = s;
+    next();
+  };
+}
+
+module.exports = {
+  getOwnerPinHash,
+  ownerPinConfigured,
+  hashPin,
+  verifyPin,
+  newToken,
+  newCode,
+  newReferralCode,
+  createSession,
+  lookupSession,
+  requireMember,
+  requireOwner,
+};
