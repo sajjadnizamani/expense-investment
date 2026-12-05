@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert/strict');
 const { getPool, runSchema, convertGoldHoldings } = require('../src/db');
+const { getXp24hStats } = require('../src/prices');
 const { createApp } = require('../src/appFactory');
 const mailer = require('../src/mailer');
 
@@ -657,7 +658,137 @@ async function main() {
     const aliEnd = await pool.query("SELECT status FROM accounts WHERE email='ali@test.local'");
     ok('account status is ended after milestone payout', aliEnd.rows[0].status === 'ended');
 
-    // 15. Owner overview loads with all sections.
+    // 16. Workstream H: 24h stats, anti-phishing phrase, notifications,
+    // leaderboard, FAQ / PWA.
+    // (a) 24h XP stats: no samples -> nulls; seeded samples -> real math.
+    await pool.query('DELETE FROM xp_prices');
+    let st0 = await getXp24hStats(pool);
+    ok('24h stats with no samples are null', st0.xp24hHigh === null && st0.xp24hLow === null && st0.xp24hChangePct === null && st0.xp24hSince === null && st0.xp24hSamples === 0 && st0.xp24hFull === false);
+    await pool.query(
+      `INSERT INTO xp_prices (price_pkr, sampled_at) VALUES
+       (60, now() - interval '20 hours'), (70, now() - interval '10 hours'), (65, now() - interval '5 minutes')`
+    );
+    const st = await getXp24hStats(pool);
+    ok('24h stats: high 70 / low 60 from real samples', st.xp24hHigh === 70 && st.xp24hLow === 60 && st.xp24hSamples === 3);
+    ok('24h stats: change (65-60)/60 = +8.33%', st.xp24hChangePct === 8.33);
+    ok('24h stats: honest label — not a full 24h, since ~20h ago', st.xp24hFull === false && st.xp24hSince !== null &&
+      Date.now() - new Date(st.xp24hSince).getTime() > 19 * 60 * 60 * 1000 &&
+      Date.now() - new Date(st.xp24hSince).getTime() < 21 * 60 * 60 * 1000);
+    r = await call('GET', '/api/token-price');
+    ok('token-price carries the 24h stats', r.status === 200 && r.data.xp24hHigh === 70 && r.data.xp24hLow === 60 && r.data.xp24hChangePct === 8.33 && r.data.xp24hFull === false && !!r.data.xp24hSince);
+
+    // (b) Anti-phishing phrase: set (PIN-verified), shown in /me, printed
+    // in every OTP email; no phrase yet -> the email says so plainly.
+    r = await call('POST', '/api/register', {
+      name: 'Fish Test', email: 'fish@test.local', phone: '03000000007', pin: '2222',
+      referralCode: 'EXP-6CV2E3', channel: 'email',
+    });
+    ok('fish registered on email channel', r.status === 200 && r.data.emailSent === true);
+    const fishRegMail = sentEmails.filter((m) => m.to === 'fish@test.local' && m.purpose === 'register');
+    ok('register email says no security phrase is set yet', fishRegMail.length === 1 &&
+      fishRegMail[0].text.includes('not set a security phrase') && !fishRegMail[0].text.includes('Your security phrase:'));
+    const fishCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='fish@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'fish@test.local', code: fishCode });
+    ok('fish verified', r.status === 200 && r.data.verified === true);
+    r = await call('POST', '/api/login', { email: 'fish@test.local', pin: '2222' });
+    ok('fish login works', r.status === 200 && !!r.data.token);
+    const fishToken = r.data.token;
+    r = await call('POST', '/api/anti-phishing', { pin: '9999', phrase: 'Green Tiger 9' }, fishToken);
+    ok('anti-phishing with wrong PIN rejected', r.status === 401 && r.data.error === 'wrong_pin');
+    r = await call('POST', '/api/anti-phishing', { pin: '2222', phrase: 'ab' }, fishToken);
+    ok('anti-phishing phrase too short rejected', r.status === 400 && r.data.error === 'phrase_invalid');
+    r = await call('POST', '/api/anti-phishing', { pin: '2222', phrase: 'Green Tiger 9' }, fishToken);
+    ok('anti-phishing phrase saved', r.status === 200 && r.data.phrase === 'Green Tiger 9');
+    r = await call('GET', '/api/me', null, fishToken);
+    ok('me returns the current security phrase', r.status === 200 && r.data.antiPhishingCode === 'Green Tiger 9');
+    r = await call('POST', '/api/anti-phishing', { pin: '2222', phrase: 'Green Tiger 9' });
+    ok('anti-phishing requires login', r.status === 401);
+    // Fund fish, move to Cash, withdraw: the withdrawal OTP email must
+    // carry the phrase.
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'fish@test.local', amount: 100, wallet: 'atm', note: 'fish test' }, ownerToken);
+    ok('owner issued 100 XP to fish', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, fishToken);
+    ok('fish moves 30 XP to Cash (15 fee)', r.status === 200 && r.data.atmAfter === 55 && r.data.cashAfter === 30);
+    const FISH_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    r = await call('POST', '/api/withdraw', { walletAddress: FISH_WALLET, amount: 30, pin: '2222' }, fishToken);
+    ok('fish withdrawal awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp' && r.data.emailSent === true);
+    const fishWdMail = sentEmails.filter((m) => m.to === 'fish@test.local' && m.purpose === 'withdrawal');
+    ok('withdrawal OTP email prints the security phrase', fishWdMail.length === 1 &&
+      fishWdMail[0].text.includes('Your security phrase: Green Tiger 9') && fishWdMail[0].text.includes('NOT from us'));
+    const fishWCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='fish@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'fish@test.local', code: fishWCode }, fishToken);
+    ok('fish withdrawal placed as pending', r.status === 200 && r.data.status === 'pending');
+    const fishWd = await pool.query(
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='fish@test.local') ORDER BY id DESC LIMIT 1"
+    );
+    r = await call('POST', '/api/owner/reject-withdrawal', { withdrawalId: fishWd.rows[0].id }, ownerToken);
+    ok('owner rejects fish withdrawal', r.status === 200 && r.data.status === 'rejected');
+    const fishRejLed = await pool.query(
+      `SELECT kind, amount FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='fish@test.local')
+       AND kind = 'withdrawal_rejected'`
+    );
+    ok('rejection is written to the ledger (feeds notifications)', fishRejLed.rows.length === 1 && Number(fishRejLed.rows[0].amount) === 0);
+    r = await call('GET', '/api/notifications', null, fishToken);
+    const fishNotifs = r.data.notifications.map((n) => n.kind);
+    ok('fish feed has withdrawal_rejected + issue, no move_to_cash', r.status === 200 &&
+      fishNotifs.includes('withdrawal_rejected') && fishNotifs.includes('issue') && !fishNotifs.includes('move_to_cash'));
+    // Clearing the phrase works too.
+    r = await call('POST', '/api/anti-phishing', { pin: '2222', phrase: '' }, fishToken);
+    ok('empty phrase clears the security phrase', r.status === 200 && r.data.phrase === null);
+    r = await call('GET', '/api/me', null, fishToken);
+    ok('me shows no phrase after clearing', r.data.antiPhishingCode === null);
+
+    // (c) Notifications feed (Sara): derived from the ledger, newest
+    // first, seen/unseen tracking.
+    r = await call('GET', '/api/notifications', null, saraToken);
+    ok('notifications feed loads', r.status === 200 && Array.isArray(r.data.notifications));
+    const saraKinds = r.data.notifications.map((n) => n.kind);
+    ok('Sara feed has issue + withdrawal_sent + position_close + liquidation', ['issue', 'withdrawal_sent', 'position_close', 'position_liquidated'].every((k) => saraKinds.includes(k)));
+    ok('feed excludes non-event kinds (wheel, move_to_cash, position_open)', !saraKinds.some((k) => ['wheel_bet', 'wheel_win', 'move_to_cash', 'move_fee', 'position_open', 'codebreaker_bet'].includes(k)));
+    ok('feed has exactly Sara\u2019s 9 event rows (2 issue + 1 withdrawal + 5 closes + 1 liquidation)', r.data.notifications.length === 9);
+    ok('newest first', r.data.notifications.every((n, i, arr) => i === 0 || new Date(arr[i - 1].createdAt) >= new Date(n.createdAt)));
+    ok('every item has id/kind/title/text/createdAt/seen', r.data.notifications.every((n) => n.id && n.kind && n.title && typeof n.text === 'string' && n.createdAt && typeof n.seen === 'boolean'));
+    ok('all unseen before any mark-seen', r.data.unseenCount === r.data.notifications.length && r.data.notifications.every((n) => n.seen === false));
+    r = await call('POST', '/api/notifications/seen', {}, saraToken);
+    ok('mark all seen works', r.status === 200);
+    r = await call('GET', '/api/notifications', null, saraToken);
+    ok('after mark-seen nothing is unseen', r.data.unseenCount === 0 && r.data.notifications.every((n) => n.seen === true));
+    r = await call('GET', '/api/notifications');
+    ok('notifications require login', r.status === 401);
+
+    // (d) Leaderboard (public): Ali 15 referrals, Sara 60 XP traded.
+    r = await call('GET', '/api/leaderboard');
+    ok('leaderboard is public', r.status === 200 && Array.isArray(r.data.referrers) && Array.isArray(r.data.traders));
+    ok('top referrer is Ali with 15 verified referrals', r.data.referrers[0].rank === 1 && r.data.referrers[0].name === 'Ali Test' && r.data.referrers[0].count === 15);
+    const rootLb = r.data.referrers.find((x) => x.name === 'ABC');
+    ok('root account shows 4 verified referrals (Ali, Sara, Tag, Fish)', !!rootLb && rootLb.count === 4);
+    ok('top trader is Sara with 60 XP closed volume', r.data.traders[0].rank === 1 && r.data.traders[0].name === 'Sara Test' && r.data.traders[0].volumeXp === 60);
+    ok('ranks are 1-based and sequential', r.data.referrers.every((x, i) => x.rank === i + 1) && r.data.traders.every((x, i) => x.rank === i + 1));
+    ok('leaderboard leaks no emails', !JSON.stringify(r.data).includes('@test.local'));
+
+    // (e) Landing additions + PWA: leaderboard, FAQ, bell, manifest, icons.
+    const home2 = await (await fetch(base + '/')).text();
+    ok('landing has the leaderboard section', home2.includes('id="leaderboard"') && home2.includes('Top Referrers') && home2.includes('Top Traders') && home2.includes('id="lbReferrers"') && home2.includes('id="lbTraders"'));
+    ok('landing has the FAQ section', home2.includes('id="faq"') && home2.includes('How do I withdraw?') && home2.includes('What is the Code Breaker?') && home2.includes('security phrase'));
+    ok('landing has the notifications bell + view', home2.includes('id="notifNavBtn"') && home2.includes('id="notifCount"') && home2.includes('id="view-notifications"') && home2.includes('id="notifList"'));
+    ok('landing has the 24h stat + anti-phishing form', home2.includes('id="homeXp24h"') && home2.includes('id="tXp24hHL"') && home2.includes('id="tXp24h"') && home2.includes('id="apPhrase"') && home2.includes('id="apCurrent"'));
+    ok('landing links the PWA manifest + theme color', home2.includes('rel="manifest"') && home2.includes('/manifest.json') && home2.includes('theme-color'));
+    const maniRes = await fetch(base + '/manifest.json');
+    const mani = await maniRes.json();
+    ok('manifest serves 200 with the right name + icons', maniRes.status === 200 && mani.name === 'Expense Investment' && mani.short_name === 'Expense' &&
+      mani.icons.some((i) => i.sizes === '192x192') && mani.icons.some((i) => i.sizes === '512x512'));
+    const icon512 = await fetch(base + '/icon-512.png');
+    ok('icon-512.png serves 200 as an image', icon512.status === 200 && (icon512.headers.get('content-type') || '').startsWith('image/'));
+    const icon192 = await fetch(base + '/icon-192.png');
+    ok('icon-192.png serves 200 as an image', icon192.status === 200 && (icon192.headers.get('content-type') || '').startsWith('image/'));
+
+    // 17. Owner overview loads with all sections.
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     ok('owner overview loads', r.status === 200 && Array.isArray(r.data.accounts) && r.data.accounts.length >= 17);
 

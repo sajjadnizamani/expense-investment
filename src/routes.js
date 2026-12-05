@@ -12,7 +12,7 @@
 //  - 15 verified direct referrals ends the account life (milestone payout).
 const express = require('express');
 const { getPool, withTx, num, statusTagFor } = require('./db');
-const { getXpPrice, getUsdPkr, getXpCandles, round2 } = require('./prices');
+const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, round2 } = require('./prices');
 const auth = require('./auth');
 const mailer = require('./mailer');
 
@@ -35,11 +35,13 @@ function isWalletAddress(addr) {
 // Email a verification code when the member chose the email channel.
 // Never throws and never blocks the caller: if SMTP is not configured
 // the owner forwards the code from the owner panel, as before.
+// phrase is the member's anti-phishing code (null = not set) — it is
+// printed in the email so the member can tell a real email from a fake.
 // Returns true when the email was sent.
-async function emailCodeIfEmailChannel(email, code, channel, purpose) {
+async function emailCodeIfEmailChannel(email, code, channel, purpose, phrase) {
   if (channel !== 'email') return false;
   try {
-    const r = await mailer.sendCodeEmail(email, code, purpose);
+    const r = await mailer.sendCodeEmail(email, code, purpose, phrase || null);
     return r.sent === true;
   } catch (e) {
     console.error('email code send failed', e && e.message);
@@ -163,9 +165,38 @@ function router() {
     try {
       const xp = await getXpPrice(pool);
       const usdPkr = await getUsdPkr(pool);
-      res.json({ ok: true, ...xp, usdPkr });
+      const stats = await getXp24hStats(pool);
+      res.json({ ok: true, ...xp, usdPkr, ...stats });
     } catch (e) {
       res.status(500).json({ ok: false, error: 'price_unavailable' });
+    }
+  });
+
+  // ---------- public leaderboard (top 10 each) ----------
+  // Names are already shown in-app in referrals lists, so showing them
+  // here is consistent. Only the name and the number are returned.
+  r.get('/leaderboard', async (req, res) => {
+    try {
+      const ref = await pool.query(
+        `SELECT a.name, COUNT(*) AS count FROM accounts a
+         JOIN accounts r ON r.referred_by_id = a.id
+         WHERE r.verified = TRUE GROUP BY a.id, a.name
+         ORDER BY count DESC, a.name ASC LIMIT 10`
+      );
+      const tr = await pool.query(
+        `SELECT a.name, COALESCE(SUM(p.margin_xp),0) AS volume FROM accounts a
+         JOIN positions p ON p.account_id = a.id
+         WHERE p.status = 'closed' GROUP BY a.id, a.name
+         ORDER BY volume DESC, a.name ASC LIMIT 10`
+      );
+      res.json({
+        ok: true,
+        referrers: ref.rows.map((x, i) => ({ rank: i + 1, name: x.name, count: Number(x.count) })),
+        traders: tr.rows.map((x, i) => ({ rank: i + 1, name: x.name, volumeXp: num(x.volume) })),
+      });
+    } catch (e) {
+      console.error('leaderboard error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
 
@@ -221,7 +252,8 @@ function router() {
       // Email channel: the code is emailed to the member automatically.
       // SMS / WhatsApp: the owner forwards it from the owner panel.
       // The code itself is NEVER returned to the member in the response.
-      const emailSent = await emailCodeIfEmailChannel(cleanEmail, out.vcode, ch, 'register');
+      // A brand-new account has no anti-phishing phrase yet (null).
+      const emailSent = await emailCodeIfEmailChannel(cleanEmail, out.vcode, ch, 'register', null);
       res.json({ ok: true, accountId: out.accountId, myReferralCode: out.myReferralCode, emailSent, message: 'registered_pending_verification' });
     } catch (e) {
       console.error('register error', e.message);
@@ -300,7 +332,7 @@ function router() {
          VALUES ($1,$2,$3,'register', now() + interval '15 minutes')`,
         [a.id, vcode, ch]
       );
-      const emailSent = await emailCodeIfEmailChannel(cleanEmail, vcode, ch, 'register');
+      const emailSent = await emailCodeIfEmailChannel(cleanEmail, vcode, ch, 'register', a.anti_phishing_code);
       res.json({ ok: true, emailSent, message: 'code_resent' });
     } catch (e) {
       console.error('resend error', e.message);
@@ -351,6 +383,7 @@ function router() {
         ok: true,
         account: publicAccount(a),
         statusTag: statusTagFor(a, pend.rows.length > 0),
+        antiPhishingCode: a.anti_phishing_code || null,
         referrals: refs.map((x) => ({ id: x.id, name: x.name, verified: x.verified, createdAt: x.created_at })),
         verifiedReferrals: verifiedCount,
         milestoneProgress: Math.min(verifiedCount, 15) + '/15',
@@ -411,6 +444,29 @@ function router() {
       res.json({ ok: true, message: 'pin_changed', withdrawLockedUntil: unlockAt });
     } catch (e) {
       console.error('change-pin error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- anti-phishing code ----------
+  // The member sets a short phrase (PIN-verified). Every OTP email the
+  // site sends prints this phrase, so the member can tell a real email
+  // from a fake one. An empty phrase clears it. The phrase is a display
+  // phrase, not a credential — it is stored in plain text by design.
+  r.post('/anti-phishing', needMember, async (req, res) => {
+    const phrase = String(req.body.phrase || '').trim();
+    if (phrase !== '' && (phrase.length < 3 || phrase.length > 40)) return bad(res, 400, 'phrase_invalid');
+    try {
+      const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
+      const pinCheck = await checkMoneyPin(pool, req, a);
+      if (pinCheck.error) return bad(res, pinCheck.status, pinCheck.error, { attemptsLeft: pinCheck.attemptsLeft, blocked: pinCheck.blocked });
+      await pool.query(
+        'UPDATE accounts SET anti_phishing_code = $1 WHERE id = $2',
+        [phrase === '' ? null : phrase, a.id]
+      );
+      res.json({ ok: true, phrase: phrase === '' ? null : phrase });
+    } catch (e) {
+      console.error('anti-phishing error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
@@ -1024,7 +1080,7 @@ function router() {
          VALUES ($1,$2,'email','withdrawal', now() + interval '15 minutes')`,
         [a.id, memberCode]
       );
-      const emailSent = await emailCodeIfEmailChannel(a.email, memberCode, 'email', 'withdrawal');
+      const emailSent = await emailCodeIfEmailChannel(a.email, memberCode, 'email', 'withdrawal', a.anti_phishing_code);
       res.json({ ok: true, withdrawalId: ins.rows[0].id, status: 'awaiting_member_otp', emailSent, message: 'withdrawal_otp_sent' });
     } catch (e) {
       console.error('withdraw error', e.message);
@@ -1081,6 +1137,62 @@ function router() {
       [req.account.id]
     );
     res.json({ ok: true, ledger: rows.rows });
+  });
+
+  // ---------- notifications feed (derived from the activity ledger) ----------
+  // No new table for the events themselves: the feed is the member's own
+  // ledger rows for the event kinds below, newest first. Read-state is
+  // one timestamp per account (notification_seen): an event is unseen
+  // while it is newer than the last "mark all seen".
+  const NOTIF_KINDS = {
+    referral_bonus: 'Referral bonus',
+    withdrawal_sent: 'Withdrawal sent',
+    withdrawal_rejected: 'Withdrawal rejected',
+    position_close: 'Position closed',
+    position_liquidated: 'Position liquidated',
+    milestone_payout: 'Milestone payout',
+    issue: 'XP issued',
+  };
+  r.get('/notifications', needMember, async (req, res) => {
+    try {
+      const kinds = Object.keys(NOTIF_KINDS);
+      const ph = kinds.map((_, i) => '$' + (i + 2)).join(',');
+      const rows = await pool.query(
+        `SELECT id, kind, amount, wallet, balance_after, note, created_at FROM token_ledger
+         WHERE account_id = $1 AND kind IN (${ph}) ORDER BY created_at DESC, id DESC LIMIT 30`,
+        [req.account.id, ...kinds]
+      );
+      const seenRow = await pool.query('SELECT seen_at FROM notification_seen WHERE account_id = $1', [req.account.id]);
+      const seenAt = seenRow.rows.length ? new Date(seenRow.rows[0].seen_at).getTime() : 0;
+      const items = rows.rows.map((x) => ({
+        id: x.id,
+        kind: x.kind,
+        title: NOTIF_KINDS[x.kind] || x.kind,
+        text: x.note || '',
+        amount: num(x.amount),
+        wallet: x.wallet,
+        createdAt: x.created_at,
+        seen: seenAt > 0 && new Date(x.created_at).getTime() <= seenAt,
+      }));
+      res.json({ ok: true, notifications: items, unseenCount: items.filter((i) => !i.seen).length });
+    } catch (e) {
+      console.error('notifications error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.post('/notifications/seen', needMember, async (req, res) => {
+    try {
+      await pool.query(
+        `INSERT INTO notification_seen (account_id, seen_at) VALUES ($1, now())
+         ON CONFLICT (account_id) DO UPDATE SET seen_at = now()`,
+        [req.account.id]
+      );
+      res.json({ ok: true });
+    } catch (e) {
+      console.error('notifications seen error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
   });
 
   return r;

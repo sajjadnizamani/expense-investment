@@ -128,4 +128,39 @@ async function getXpCandles(pool, tf) {
   return { tf: tfKey, candles, historyGrowing: candles.length < 4 };
 }
 
-module.exports = { getXpPrice, getUsdPkr, getXpCandles, round2, XP_RS_ADDON, OZ_GRAMS };
+// 24h market stats for XP, from the real sampled prices only.
+// High / low / change% over the last 24 hours. When fewer than 24h of
+// samples exist, the stats are computed from whatever history exists and
+// the response says so honestly: xp24hSince = the first sample used,
+// xp24hFull = false. No samples at all -> all stats null. Never
+// fabricated. The newest 300 samples cover 24h at the 10-minute
+// sampling rate (144 rows) with margin.
+async function getXp24hStats(pool) {
+  const empty = { xp24hHigh: null, xp24hLow: null, xp24hChangePct: null, xp24hSince: null, xp24hSamples: 0, xp24hFull: false };
+  let rows;
+  try {
+    const r = await pool.query('SELECT price_pkr, sampled_at FROM xp_prices ORDER BY sampled_at DESC LIMIT 300');
+    rows = r.rows;
+  } catch (e) {
+    console.error('xp 24h stats failed', e && e.message);
+    return empty;
+  }
+  if (!rows.length) return empty;
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+  const inWindow = rows.filter((x) => new Date(x.sampled_at).getTime() >= cutoff).reverse();
+  if (!inWindow.length) return empty;
+  const prices = inWindow.map((x) => parseFloat(x.price_pkr));
+  const first = prices[0];
+  const last = prices[prices.length - 1];
+  const firstAt = new Date(inWindow[0].sampled_at);
+  return {
+    xp24hHigh: round2(Math.max(...prices)),
+    xp24hLow: round2(Math.min(...prices)),
+    xp24hChangePct: first > 0 ? round2(((last - first) / first) * 100) : null,
+    xp24hSince: firstAt.toISOString(),
+    xp24hSamples: inWindow.length,
+    xp24hFull: Date.now() - firstAt.getTime() >= 23 * 60 * 60 * 1000,
+  };
+}
+
+module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, round2, XP_RS_ADDON, OZ_GRAMS };

@@ -176,11 +176,14 @@ node seed.js --name "ABC" --email you@example.com --pin 1234
 
 ## API (all JSON, `/api`)
 
-Public: `GET /health`, `GET /token-price`, `GET /xp-candles`,
+Public: `GET /health`, `GET /token-price` (now includes 24h XP stats:
+`xp24hHigh`, `xp24hLow`, `xp24hChangePct`, `xp24hSince`, `xp24hSamples`,
+`xp24hFull`), `GET /xp-candles`, `GET /leaderboard`,
 `POST /register`, `POST /verify`, `POST /resend-code`, `POST /login`.
 
 Member (header `Authorization: Bearer <token>`): `GET /me`,
-`GET /resolve-account`, `POST /change-pin`,
+`GET /resolve-account`, `POST /change-pin`, `POST /anti-phishing`,
+`GET /notifications`, `POST /notifications/seen`,
 `POST /payout-accounts`, `GET /payout-accounts`,
 `DELETE /payout-accounts/:id`,
 `POST /move-to-cash`, `POST /send-tokens`, `POST /token-purchase`,
@@ -188,6 +191,13 @@ Member (header `Authorization: Bearer <token>`): `GET /me`,
 `GET /positions`, `POST /wheel`, `POST /codebreaker/start`,
 `POST /codebreaker/guess`, `GET /codebreaker/history`,
 `POST /withdraw`, `POST /withdraw/confirm`, `GET /withdrawals`, `GET /ledger`.
+
+The landing also has a public leaderboard (top referrers / top
+traders), an FAQ section, and a PWA manifest (`/manifest.json` +
+`/icon-192.png` + `/icon-512.png`) so the site can be installed on a
+phone home screen. Every OTP email prints the member's anti-phishing
+phrase (set in My Account, PIN-verified) so a real email can be told
+from a fake one.
 
 Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /login`, `GET /overview`, `POST /create-account`,

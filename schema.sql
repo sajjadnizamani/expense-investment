@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS accounts (
   verified_at TIMESTAMPTZ
 );
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pin_changed_at TIMESTAMPTZ;
+-- Anti-phishing code (2026-12-06): a short phrase the member sets (My
+-- Account, PIN-verified). Every OTP email the site sends shows this
+-- phrase, so the member can tell a real email from a fake one. NULL =
+-- not set yet. Plain text by design — it is a display phrase, not a
+-- credential (same as the big exchanges' anti-phishing codes).
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS anti_phishing_code TEXT;
 CREATE INDEX IF NOT EXISTS idx_accounts_referred_by ON accounts(referred_by_id);
 CREATE INDEX IF NOT EXISTS idx_accounts_status ON accounts(status);
 
@@ -66,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE TABLE IF NOT EXISTS token_ledger (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_in | withdrawal_fee | clawback | milestone_payout
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_rejected | withdrawal_in | withdrawal_fee | clawback | milestone_payout
   amount NUMERIC(18,2) NOT NULL,
   wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
   balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
@@ -76,6 +82,16 @@ CREATE TABLE IF NOT EXISTS token_ledger (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_account ON token_ledger(account_id, created_at DESC);
+
+-- Notification read-state (2026-12-06): one row per account — the time
+-- the member last marked all notifications seen. The feed itself is
+-- derived from the token_ledger (no per-notification rows), so nothing
+-- already recorded is lost. An event is unseen when it is newer than
+-- this timestamp (or when no row exists yet).
+CREATE TABLE IF NOT EXISTS notification_seen (
+  account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+  seen_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE TABLE IF NOT EXISTS transfers (
   id SERIAL PRIMARY KEY,

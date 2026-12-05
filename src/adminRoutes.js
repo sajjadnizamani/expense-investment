@@ -316,7 +316,15 @@ function router() {
     const w = await pool.query('SELECT * FROM withdrawals WHERE id = $1', [withdrawalId]);
     if (!w.rows.length) return bad(res, 400, 'withdrawal_not_found');
     if (w.rows[0].status !== 'pending') return bad(res, 400, 'already_decided');
-    await pool.query("UPDATE withdrawals SET status = 'rejected', decided_at = now() WHERE id = $1", [withdrawalId]);
+    // A rejection is an audit event too: the member sees it in their
+    // notifications feed (derived from the ledger).
+    await withTx(async (c) => {
+      await c.query("UPDATE withdrawals SET status = 'rejected', decided_at = now() WHERE id = $1", [withdrawalId]);
+      const acc = await c.query('SELECT cash_xp FROM accounts WHERE id = $1', [w.rows[0].account_id]);
+      await ledger(c, w.rows[0].account_id, 'withdrawal_rejected', 0, 'cash',
+        acc.rows.length ? num(acc.rows[0].cash_xp) : 0,
+        'Withdrawal of ' + num(w.rows[0].amount_xp) + ' XP was rejected by the owner', 'withdrawal', withdrawalId);
+    });
     await ownerAction(pool, 'reject_withdrawal', w.rows[0].account_id, { withdrawalId });
     res.json({ ok: true, status: 'rejected' });
   });

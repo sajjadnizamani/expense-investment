@@ -20,6 +20,9 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/styles.css">
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#062a26">
+<link rel="apple-touch-icon" href="/icon-192.png">
 </head>
 <body>
 <div class="ticker" aria-hidden="true"><div class="ticker-track" id="tickerTrack"><span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span><span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span></div></div>
@@ -42,6 +45,7 @@
       <button data-view="referral">Referral</button>
       <button data-view="withdraw">Withdraw</button>
       <button data-view="verify">Verify</button>
+      <button data-view="notifications" id="notifNavBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg> Notifications <span class="bell-count" id="notifCount" style="display:none"></span></button>
     </div>
     <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
   </div>
@@ -62,6 +66,7 @@
         <div class="stats-strip">
           <div class="stat"><span>1 XP</span><b class="xp" id="homeXpPrice">—</b></div>
           <div class="stat"><span>1 XP (USD)</span><b id="homeXpUsd">—</b></div>
+          <div class="stat"><span>24h change</span><b id="homeXp24h">—</b></div>
           <div class="stat"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
         </div>
         <p class="muted" id="priceNote"></p>
@@ -144,6 +149,34 @@
         <p>• <b>Withdrawals to your wallet</b> — paid in dollars at the live rate, fee only 0.2 XP.</p>
       </div>
     </div>
+    <div class="grid" style="margin-top:16px" id="leaderboard">
+      <div class="card">
+        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4a1 1 0 0 0-1 1c0 2 1.5 3 3 3M17 6h3a1 1 0 0 1 1 1c0 2-1.5 3-3 3"/></svg></div>
+        <h3>Leaderboard — Top Referrers</h3>
+        <p class="muted">Most verified referrals. Every verified referral earns 10 XP.</p>
+        <ul class="list" id="lbReferrers"><li class="muted">Loading…</li></ul>
+      </div>
+      <div class="card">
+        <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
+        <h3>Leaderboard — Top Traders</h3>
+        <p class="muted">Most XP traded in closed positions.</p>
+        <ul class="list" id="lbTraders"><li class="muted">Loading…</li></ul>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px" id="faq">
+      <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></div>
+      <h3>Frequently asked questions</h3>
+      <details><summary>What is XP?</summary><p>XP is this site's token. Its price is shown on the site as a live number that updates with the market — the number you see is the price right now.</p></details>
+      <details><summary>How do I register and verify?</summary><p>Register with a referral code, then enter the 6-digit code on the Verify page. If you chose email, the code is emailed to you automatically; for SMS or WhatsApp the owner forwards it to you. Codes are valid for 15 minutes. Verification activates your account and credits your referrer with 10 XP.</p></details>
+      <details><summary>How does the referral 10 XP work?</summary><p>Share your referral code. Every new account that registers with it and verifies earns you 10 XP in Cash. At 15 verified referrals your account life ends: bonus plus your own investment back is paid, and a new account is needed to earn referral profit again.</p></details>
+      <details><summary>How do ATM and Cash work?</summary><p>Active tokens sit in ATM. Referral bonus arrives in Cash. Withdraw is always from Cash, minimum 30 XP. Moving ATM to Cash is free when Cash holds 30 XP or you have 3 verified referrals — otherwise a one-time 15 XP fee unlocks it forever. Every transfer lands in the receiver's ATM.</p></details>
+      <details><summary>How do I withdraw?</summary><p>Save your USDT / dollar wallet address first (your PIN confirms it is yours). Request from Cash, minimum 30 XP, then enter the 6-digit code emailed to you. The owner approves in one tap. You are paid in dollars at the live dollar rate, fee 0.2 XP per withdrawal.</p></details>
+      <details><summary>How does trading work?</summary><p>Trading is XP only. Open a LONG (price up) or SHORT (price down) position with leverage from 1x to 50x, Isolated or Cross margin, and optional Take-Profit / Stop-Loss prices. There is no expiry — you close manually, or TP / SL / liquidation closes the position. Your live profit and loss is shown on every open position.</p></details>
+      <details><summary>What is the Code Breaker?</summary><p>A logical game: the server sets a secret 4-digit code and you guess it in 8 tries. After each guess you are told how many digits are right in the right place and how many are right in the wrong place. Solve it and win a bonus — 5x in 4 tries or less, 3x in 5–6 tries, 2x in 7–8 tries. Fail in 8 tries and the stake is lost. Minimum stake 2 XP.</p></details>
+      <details><summary>What is the Lucky Wheel?</summary><p>Pick a number 0–9 and place a bet (minimum 2 XP). If the pin lands on your number, your bet becomes 10x. Otherwise the bet is lost.</p></details>
+      <details><summary>What happens at 15 referrals?</summary><p>Your account reaches its milestone: bonus plus your own investment back is paid to your Cash, and your account life ends. A new account is needed to earn referral profit again.</p></details>
+      <details><summary>How do I stay safe from fake emails?</summary><p>Set a security phrase in My Account (your PIN confirms it). Every code email from us shows your phrase prominently. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p></details>
+    </div>
   </section>
 
   <!-- MY ACCOUNT -->
@@ -175,6 +208,17 @@
         <label>Confirm new PIN</label>
         <input id="cpConfirm" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn" id="cpBtn">Change PIN</button>
+      </div>
+      <div class="card">
+        <h3>Security phrase</h3>
+        <p class="muted">Every code email from us shows this phrase. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p>
+        <div class="kv"><span>Current phrase</span><b id="apCurrent">—</b></div>
+        <label>New phrase (3–40 characters)</label>
+        <input id="apPhrase" type="text" maxlength="40" placeholder="e.g. Green Tiger 9">
+        <label>Your PIN</label>
+        <input id="apPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn" id="apBtn">Save phrase</button>
+        <p class="muted">Leave the phrase blank to remove it.</p>
       </div>
     </div>
   </section>
@@ -235,6 +279,9 @@
         <h2>Trade XP</h2>
         <div class="kv"><span>XP price (PKR)</span><b class="xp" id="tXpPrice">—</b></div>
         <div class="kv"><span>XP price (USD)</span><b id="tXpUsd">—</b></div>
+        <div class="kv"><span>24h High / Low</span><b id="tXp24hHL">—</b></div>
+        <div class="kv"><span>24h change</span><b id="tXp24h">—</b></div>
+        <p class="muted" id="tXp24hSince"></p>
         <div class="kv"><span>Available ATM</span><b class="xp" id="tAtm">—</b></div>
         <div class="btn-row" id="tfRow" style="margin-top:12px">
           <button class="btn ghost tf-btn active" data-tf="15m">15m</button>
@@ -419,6 +466,19 @@
       <div class="card">
         <h3>Why verify?</h3>
         <p>Verification activates your account and credits your referrer with 10 XP. Without verification you cannot move, trade or withdraw.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- NOTIFICATIONS -->
+  <section class="view" id="view-notifications">
+    <div class="grid">
+      <div class="card">
+        <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></div>
+        <h2>Notifications</h2>
+        <p class="muted">Referral bonuses, withdrawals, closed positions, milestone payouts and XP issued by the owner.</p>
+        <button class="btn ghost" id="notifSeenBtn">Mark all seen</button>
+        <ul class="list" id="notifList"><li class="muted">Login to see notifications.</li></ul>
       </div>
     </div>
   </section>

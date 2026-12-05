@@ -72,6 +72,7 @@
         method_invalid: 'Pick a valid payout method.',
         pin_unchanged: 'The new PIN must be different from the current PIN.',
         pin_invalid: 'PIN must be 4–8 digits.',
+        phrase_invalid: 'Phrase must be 3–40 characters.',
         game_finished: 'This game is already finished — start a new one.',
         game_not_found: 'Game not found.',
         guess_invalid: 'Enter 4 digits (0–9).',
@@ -111,6 +112,7 @@
     if (view === 'codebreaker') loadCbGames();
     if (view === 'referral') loadMe();
     if (view === 'withdraw') loadWithdrawals();
+    if (view === 'notifications') loadNotifications();
     window.scrollTo({ top: 0 });
   }
 
@@ -127,6 +129,22 @@
       $('xpPill').classList.toggle('stale', !!xp.stale);
       $('homeXpPrice').textContent = xp.xpPkr ? fmt(xp.xpPkr) + ' PKR' : '—';
       $('homeXpUsd').textContent = (xp.xpPkr && xp.usdPkr) ? ('$' + fmt(xp.xpPkr / xp.usdPkr)) : '—';
+      // 24h market stats (from real sampled prices only). When history is
+      // shorter than 24h the change is labelled with its first sample.
+      const chg = xp.xp24hChangePct;
+      const chgTxt = (chg === null || chg === undefined) ? '—' : (chg >= 0 ? '+' : '') + fmt(chg) + '%';
+      const chgCls = (chg === null || chg === undefined) ? '' : (chg >= 0 ? 'g' : 'r');
+      const home24 = $('homeXp24h');
+      home24.textContent = chgTxt;
+      home24.className = chgCls;
+      $('tXp24hHL').textContent = (xp.xp24hHigh !== null && xp.xp24hHigh !== undefined)
+        ? fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR' : '—';
+      const t24 = $('tXp24h');
+      t24.textContent = chgTxt;
+      t24.className = chgCls;
+      $('tXp24hSince').textContent = !xp.xp24hSince
+        ? 'No XP price history yet.'
+        : xp.xp24hFull ? 'Last 24 hours.' : 'Change since ' + new Date(xp.xp24hSince).toLocaleString() + '.';
       $('priceNote').textContent = xp.stale ? 'Showing the last saved price (live source unreachable).' : '';
       updateTradePrices();
     } catch (e) { /* keep placeholders */ }
@@ -424,6 +442,7 @@
         (d.account.goldGrams > 0 ? '<div class="kv"><span>Gold held (old)</span><b>' + fmt(d.account.goldGrams) + ' g — converts to XP once a gold price is saved</b></div>' : '');
       $('verifyInline').style.display = d.account.verified ? 'none' : 'block';
       if (!d.account.verified) $('vEmail').value = d.account.email;
+      $('apCurrent').textContent = d.antiPhishingCode || 'Not set yet';
       const led = await api('/api/ledger');
       $('ledgerList').innerHTML = led.ledger.length
         ? led.ledger.map((x) => '<li><span>' + esc(x.note || x.kind) + '</span><b>' + (x.amount >= 0 ? '+' : '') + fmt(x.amount) + ' XP</b></li>').join('')
@@ -467,6 +486,64 @@
       $('cpCurrent').value = ''; $('cpNew').value = ''; $('cpConfirm').value = '';
     } catch (e) { msg(errText(e), false); }
   });
+
+  // ---------- anti-phishing phrase ----------
+  $('apBtn').addEventListener('click', async () => {
+    try {
+      const d = await api('/api/anti-phishing', { method: 'POST', body: { pin: $('apPin').value, phrase: $('apPhrase').value } });
+      $('apCurrent').textContent = d.phrase || 'Not set yet';
+      $('apPhrase').value = ''; $('apPin').value = '';
+      msg(d.phrase ? 'Security phrase saved. Every code email will show it.' : 'Security phrase removed.');
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- notifications (bell + feed, derived from the ledger) ----------
+  async function loadNotifCount() {
+    if (!state.token) return;
+    try {
+      const d = await api('/api/notifications');
+      const badge = $('notifCount');
+      if (d.unseenCount > 0) {
+        badge.textContent = d.unseenCount > 99 ? '99+' : String(d.unseenCount);
+        badge.style.display = '';
+      } else {
+        badge.style.display = 'none';
+      }
+    } catch (e) { /* ignore */ }
+  }
+  async function loadNotifications() {
+    if (!state.token) return;
+    try {
+      const d = await api('/api/notifications');
+      $('notifList').innerHTML = d.notifications.length
+        ? d.notifications.map((n) => '<li><span><b>' + esc(n.title) + '</b> — ' + esc(n.text) +
+            '<br><span class="muted">' + new Date(n.createdAt).toLocaleString() + '</span></span>' +
+            '<span>' + (n.amount ? (n.amount >= 0 ? '+' : '') + fmt(n.amount) + ' XP ' : '') +
+            (n.seen ? '' : '<span class="badge red">NEW</span>') + '</span></li>').join('')
+        : '<li class="muted">No notifications yet.</li>';
+      loadNotifCount();
+    } catch (e) { /* ignore */ }
+  }
+  $('notifSeenBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/notifications/seen', { method: 'POST', body: {} });
+      loadNotifications();
+      msg('All notifications marked seen.');
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- leaderboard (public) ----------
+  async function loadLeaderboard() {
+    try {
+      const d = await api('/api/leaderboard');
+      $('lbReferrers').innerHTML = d.referrers.length
+        ? d.referrers.map((x) => '<li><span>' + x.rank + '. ' + esc(x.name) + '</span><b>' + x.count + ' verified</b></li>').join('')
+        : '<li class="muted">No referrers yet.</li>';
+      $('lbTraders').innerHTML = d.traders.length
+        ? d.traders.map((x) => '<li><span>' + x.rank + '. ' + esc(x.name) + '</span><b>' + fmt(x.volumeXp) + ' XP</b></li>').join('')
+        : '<li class="muted">No trades yet.</li>';
+    } catch (e) { /* keep placeholders */ }
+  }
 
   // ---------- wallet ----------
   $('moveBtn').addEventListener('click', async () => {
@@ -958,12 +1035,14 @@
   (async function boot() {
     await loadPrices();
     await loadXpCandles();
+    await loadLeaderboard();
     startHeroAnim();
     if (state.token) {
       try {
         const d = await api('/api/me');
         setLoggedIn(d.account);
         loadMe();
+        loadNotifCount();
       } catch (e) { setLoggedOut(); }
     }
     setInterval(loadPrices, 5 * 60 * 1000);
