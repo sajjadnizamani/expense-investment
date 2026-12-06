@@ -4,17 +4,26 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
-  // Price displays are EUR + USDT + BTC only — PKR never appears in a
-  // price display (owner rule, 2026-12-06). EUR 2 decimals, USDT 4,
-  // BTC 8. A missing value shows "—", never a fabricated number.
+  // Price displays are EUR + USDT only on the LANDING — PKR never
+  // appears in a price display (owner rule, 2026-12-06). EUR 2 decimals,
+  // USDT 4. A missing value shows "—", never a fabricated number. The
+  // terminal (logged-in area) keeps the EUR + USDT + BTC triple.
   const fmtUsdt4 = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(4));
   const fmtBtc = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(8));
   const fmtEur = (n) => (n === null || n === undefined || isNaN(n) ? '—' : '€' + Number(n).toFixed(2));
-  // The one XP price format, used everywhere it is displayed:
+  // The terminal XP price format (triple, logged-in area only):
   // "€1.23 | 1.3333 USDT | 0.00001481 BTC".
   function formatXpPrice(xp) {
     if (!xp) return '—';
     return fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC';
+  }
+  // The LANDING XP price format (hero pill, stats strip, ticker):
+  // "€1.23 · 1.3333 USDT" — EUR + USDT only, no BTC figure (owner order,
+  // 2026-12-06). Compact "·" separators so the line fits on ONE line,
+  // even on a 360px phone (see the nowrap rules in styles.css).
+  function formatXpPriceLanding(xp) {
+    if (!xp) return '—';
+    return fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT';
   }
   // Convert an internal PKR price to a USDT display string (4 decimals).
   // Used for terminal prices, position rows and chart axes. Returns '—'
@@ -159,13 +168,13 @@
     try {
       const xp = await api('/api/token-price');
       state.xp = xp;
-      // Price displays are EUR + USDT + BTC only — PKR never appears
+      // Landing price displays are EUR + USDT only — PKR never appears
       // in a price display (owner rule, 2026-12-06). The internal PKR
-      // price stays server-side; the frontend only shows the triple.
-      const triple = formatXpPrice(xp);
-      $('xpPriceText').textContent = (xp.xpUsdt || xp.xpEur || xp.xpBtc) ? ('1 XP = ' + triple) : 'XP price unavailable';
+      // price stays server-side; the landing only shows the pair.
+      const pair = formatXpPriceLanding(xp);
+      $('xpPriceText').textContent = (xp.xpUsdt || xp.xpEur) ? ('1 XP = ' + pair) : 'XP price unavailable';
       $('xpPill').classList.toggle('stale', !!xp.stale);
-      $('homeXpPrice').textContent = triple;
+      $('homeXpPrice').textContent = pair;
       // 24h market stats (from real sampled prices only). When history is
       // shorter than 24h the change is labelled with its first sample.
       const chg = xp.xp24hChangePct;
@@ -267,8 +276,8 @@
     // Price is always the live number only — the pricing formula never
     // appears anywhere on the site (owner rule, 2026-12-06).
     let items = '<span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
-    if (state.xp && (state.xp.xpUsdt || state.xp.xpEur || state.xp.xpBtc)) {
-      items = '<span>1 XP = <b>' + formatXpPrice(state.xp) + '</b></span>' + items;
+    if (state.xp && (state.xp.xpUsdt || state.xp.xpEur)) {
+      items = '<span>1 XP = <b>' + formatXpPriceLanding(state.xp) + '</b></span>' + items;
     }
     track.innerHTML = items + items;
   }

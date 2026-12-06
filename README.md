@@ -15,8 +15,9 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
 - **XP token:** 1 XP = 5 Saudi Riyal (live rate from open.er-api.com,
   SAR base: xpUsd = 5 × rates.USD ≈ $1.33, xpEur = 5 × rates.EUR,
   xpPkr = 5 × rates.PKR ≈ 368 PKR, internal only). The site shows only
-  the **live numbers** — "1 XP = €1.23 | 1.3333 USDT | 0.00001481 BTC"
-  (EUR + USDT + BTC, never PKR, never the formula). Live price is
+  the **live numbers** — "1 XP = €1.23 · 1.3333 USDT" on the landing
+  (EUR + USDT only, on one line, never PKR, never the formula); the
+  terminal keeps the EUR + USDT + BTC triple. Live price is
   fetched from open.er-api.com and cached for 1 hour; if the source is
   unreachable the last saved price is used and flagged stale. The live
   USD/PKR rate (same source, base USD) is also served as `usdPkr`, and
@@ -97,7 +98,7 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   (labelled previews, login still required to play), and the
   registration form in a card right up front (same `/api/register` flow:
   name, email, PIN, referral code required, channel picker), live stats
-  strip (1 XP in EUR + USDT + BTC, 24h High/Low in USDT, Remaining in
+  strip (1 XP in EUR + USDT on one line, 24h High/Low in USDT, Remaining in
   USDT), "How it works" briefing,
   share section (WhatsApp, Facebook, copy-referral-link — shares the
   site), and SEO meta (title, description, keywords, Open Graph +

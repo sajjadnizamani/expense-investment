@@ -148,7 +148,12 @@ input[type="checkbox"] { width: auto; min-height: 0; padding: 0; }
   font-weight: 800;
   font-size: 14px;
   box-shadow: 0 6px 14px rgba(10, 33, 56, .25);
+  white-space: nowrap;
 }
+/* The live price line must stay on ONE line, never wrap (owner order,
+   2026-12-06): "1 XP = €1.23 · 1.3333 USDT" is ~200px at 14px, so it
+   fits a 360px phone with room to spare. */
+#xpPriceText { white-space: nowrap; }
 .price-pill .dot {
   width: 9px;
   height: 9px;
@@ -400,7 +405,9 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 }
 .hero-card .stats-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  /* The 1 XP price stat gets the wide column so its one-line price
+     ("€1.23 · 1.3333 USDT", ~175px at 16px) never wraps on desktop. */
+  grid-template-columns: 1.6fr 1fr 1fr 1fr;
   gap: 10px;
   margin-top: 16px;
 }
@@ -412,7 +419,8 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 }
 .hero-card .stat span { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #d8f5e6; }
 .hero-card .stat b { display: block; font-size: 17px; margin-top: 3px; color: #fff; }
-.hero-card .stat b.xp { color: #ffe066; }
+/* The price value is one line, never two (owner order, 2026-12-06). */
+.hero-card .stat b.xp { color: #ffe066; white-space: nowrap; font-size: 16px; }
 /* hero CTA row: live 24h change badge + Start earning button */
 .hero-cta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
 .hero-cta .btn { margin-top: 0; }
@@ -453,6 +461,12 @@ canvas.hero-chart { width: 100%; height: 200px; display: block; background: #071
 @media (max-width: 640px) {
   .brand h1 { font-size: 21px; }
   .big { font-size: 25px; }
+  /* Small phone: the 1 XP price stat takes the full row so its one-line
+     price ("€1.23 · 1.3333 USDT", ~175px at 16px) never wraps in a
+     narrow 2-column cell; the other stats stay two per row. */
+  .hero-card .stats-strip { grid-template-columns: 1fr 1fr; }
+  .hero-card .stat:first-child { grid-column: 1 / -1; }
+  .hero-card .stat b { font-size: 15px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }

@@ -1166,7 +1166,9 @@ async function main() {
     ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'") && appJs8.includes('chg === 0'));
     ok('hero scene fetches real BTC/Gold klines with HD canvas', appJs8.includes('/api/market-candles?symbol=') && appJs8.includes('PAXGUSDT') && appJs8.includes('BTCUSDT') && appJs8.includes('fitCanvas') && appJs8.includes('devicePixelRatio') && appJs8.includes('loadMarketCandles') && appJs8.includes('setHeroAsset'));
     ok('hero chart draws real volume bars (not sample counts)', appJs8.includes('Real Binance volume bars') && !appJs8.includes('Activity bars') && !appJs8.includes('c.n || 1'));
-    ok('XP price format is EUR + USDT + BTC everywhere', appJs8.includes('formatXpPrice') && appJs8.includes('fmtUsdt4') && appJs8.includes('fmtBtc') && appJs8.includes('fmtEur') && appJs8.includes("fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC'"));
+    ok('landing price is EUR + USDT only, terminal keeps the triple', appJs8.includes('formatXpPriceLanding') && appJs8.includes("fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT'") && appJs8.includes('const pair = formatXpPriceLanding(xp);') && appJs8.includes("$('homeXpPrice').textContent = pair;") && appJs8.includes('formatXpPriceLanding(state.xp)') && !appJs8.includes('formatXpPrice(state.xp)') && appJs8.includes("$('tXpPrice').textContent = formatXpPrice(xp);") && appJs8.includes("fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC'"));
+    const stylesCss8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('landing price stays on one line (nowrap + full-width stat on phones)', stylesCss8.includes('#xpPriceText { white-space: nowrap; }') && stylesCss8.includes('.hero-card .stat b.xp { color: #ffe066; white-space: nowrap; font-size: 16px; }') && stylesCss8.includes('.hero-card .stat:first-child { grid-column: 1 / -1; }') && stylesCss8.includes('grid-template-columns: 1.6fr 1fr 1fr 1fr;') && stylesCss8.includes('white-space: nowrap'));
     ok('no PKR in any price display (frontend)', !appJs8.includes("'1 XP = ' + fmt(xp.xpPkr)") && !appJs8.includes("fmt(xp.xpPkr) + ' PKR'") && !appJs8.includes("fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR'") && !appJs8.includes("'Live XP price: ' + fmt(price) + ' PKR'"));
     ok('code breaker preview is a labelled scripted demo', appJs8.includes('Demo secret 4729') && appJs8.includes('scripted preview, no XP involved'));
     ok('terminal chart axis is USDT', appJs8.includes('axisUsdt') && appJs8.includes('Chart prices in USDT'));
@@ -1206,8 +1208,8 @@ async function main() {
     const gl = await getGoldLine(getPool());
     ok('gold line returns sampled prices + a live price', gl.mode === 'line' && Array.isArray(gl.prices) && gl.prices.length >= 1 && gl.price > 0);
 
-    // 26. XP price in EUR + USDT + BTC, never PKR (owner orders
-    // 2026-12-06). Internal PKR math is unchanged; only the displays
+    // 26. XP price in EUR + USDT on the landing (terminal keeps the
+    // triple), never PKR (owner orders 2026-12-06). Internal PKR math is
     // changed. The formula itself lives in src/prices.js + the docs —
     // its currency name never appears on the site.
     // (a) Pure rate math: 5 units of the peg currency.
