@@ -223,7 +223,11 @@ Public: `GET /api/p2p-rate` — live Binance P2P USDT/PKR best BUY rate
   conversion in the owner panel. The live P2P rate shown on the site is
   Binance's public best BUY rate (cached 5 minutes); Bitget's P2P API
   is for verified merchants only, and Binance has no official P2P buy
-  API — so no code can place the P2P trade for the owner.
+  API — so no code can place the P2P trade for the owner. The owner's
+  own Binance + Bitget USDT deposit addresses are saved once in the
+  owner panel ("My wallets", owner-PIN only, never shown to members);
+  the conversion form shows the destination wallet for the exchange
+  picked. The Bitget network defaults to BEP20 (BNB Smart Chain).
 - **Email OTP (free, Gmail SMTP).** Registration codes (channel
   'email') and withdrawal member OTPs are emailed automatically when
   `SMTP_USER` + `SMTP_PASS` (a Gmail app password) are set in the host

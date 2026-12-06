@@ -937,6 +937,38 @@ async function main() {
     const home3 = await (await fetch(base + '/')).text();
     ok('owner panel has PKR->USDT + profit sections', home3.includes('id="oTodayPkr"') && home3.includes('id="convPkr"') && home3.includes('id="convList"') && home3.includes('id="profitPct"') && home3.includes('id="profitPreviewBtn"') && home3.includes('id="profitDistBtn"') && home3.includes('id="buyUsdtEq"'));
 
+    // 19. Owner wallets (Binance + Bitget USDT deposit addresses).
+    // Fake test addresses only — never a real address in the repo.
+    const evmBitget = '0x1111111111111111111111111111111111111111';
+    const evmBinance = '0x2222222222222222222222222222222222222222';
+    const tronBinance = 'T' + '1'.repeat(33);
+    r = await call('GET', '/api/owner/wallets');
+    ok('wallets require owner login', r.status === 401);
+    r = await call('GET', '/api/owner/wallets', null, saraToken);
+    ok('wallets reject a member token', r.status === 401);
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: 'not-an-address' }, ownerToken);
+    ok('wallets reject a non-address', r.status === 400 && r.data.error === 'address_invalid');
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: '0x123' }, ownerToken);
+    ok('wallets reject a short 0x address', r.status === 400 && r.data.error === 'address_invalid');
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: evmBitget, bitgetNetwork: 'BEP20 (BNB Smart Chain)' }, ownerToken);
+    ok('wallets save a Bitget EVM address + network', r.status === 200 && r.data.wallets.bitgetAddress === evmBitget && r.data.wallets.bitgetNetwork === 'BEP20 (BNB Smart Chain)');
+    r = await call('GET', '/api/owner/wallets', null, ownerToken);
+    ok('wallets round-trip: Bitget saved, Binance still empty', r.status === 200 && r.data.wallets.bitgetAddress === evmBitget && r.data.wallets.binanceAddress === null);
+    r = await call('POST', '/api/owner/wallets', { binanceAddress: evmBinance }, ownerToken);
+    ok('wallets partial update saves Binance', r.status === 200 && r.data.wallets.binanceAddress === evmBinance);
+    r = await call('GET', '/api/owner/wallets', null, ownerToken);
+    ok('wallets partial update keeps the Bitget address', r.status === 200 && r.data.wallets.bitgetAddress === evmBitget && r.data.wallets.binanceAddress === evmBinance);
+    r = await call('POST', '/api/owner/wallets', { binanceAddress: tronBinance }, ownerToken);
+    ok('wallets accept a TRON-style address', r.status === 200 && r.data.wallets.binanceAddress === tronBinance);
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: '' }, ownerToken);
+    ok('wallets clear on empty string', r.status === 200 && r.data.wallets.bitgetAddress === null);
+    r = await call('GET', '/api/owner/wallets', null, ownerToken);
+    ok('clearing Bitget leaves Binance untouched', r.status === 200 && r.data.wallets.bitgetAddress === null && r.data.wallets.binanceAddress === tronBinance);
+    r = await call('GET', '/api/me', null, saraToken);
+    ok('member endpoints never leak owner wallet addresses', r.status === 200 && !JSON.stringify(r.data).includes(tronBinance));
+    const home4 = await (await fetch(base + '/')).text();
+    ok('owner panel has My wallets section + BEP20 default + destination line', home4.includes('id="walletBitgetAddr"') && home4.includes('id="walletBinanceAddr"') && home4.includes('id="walletSaveBtn"') && home4.includes('id="convDestWallet"') && home4.includes('value="BEP20 (BNB Smart Chain)"') && !/0x1111111111111111111111111111111111111111/.test(home4));
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

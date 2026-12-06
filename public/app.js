@@ -942,7 +942,7 @@
     sessionStorage.removeItem('xp_owner_token');
     $('ownerBody').style.display = 'none';
     $('ownerLoginBox').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4'].forEach((id) => { $(id).style.display = 'none'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5'].forEach((id) => { $(id).style.display = 'none'; });
     show('home');
   });
   $('ownerRefreshBtn').addEventListener('click', openOwner);
@@ -950,7 +950,7 @@
   async function openOwner() {
     $('ownerLoginBox').style.display = 'none';
     $('ownerBody').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4'].forEach((id) => { $(id).style.display = 'block'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5'].forEach((id) => { $(id).style.display = 'block'; });
     try {
       const d = await api('/api/owner/overview', { owner: true });
       const c = d.counts;
@@ -982,6 +982,35 @@
         $('convList').innerHTML = conv.conversions.length ? '<ul class="list">' + conv.conversions.map((x) =>
           '<li><span>' + esc(x.exchange) + ' • ' + esc(x.reference || '—') + '<br><span class="muted">' + new Date(x.created_at).toLocaleString() + '</span></span><b>' + fmt(x.pkr_amount) + ' PKR → $' + fmt(x.usdt_amount) + ' (Rs ' + fmt(x.rate_pkr_per_usdt) + ')</b></li>').join('') + '</ul>' : '<p class="muted">No conversions recorded yet.</p>';
       } catch (e) { $('convList').innerHTML = '<p class="muted">Could not load conversions.</p>'; }
+      // Owner wallets: saved addresses (owner-only) + the destination
+      // wallet line under the conversion form. The Bitget network field
+      // defaults to BEP20 (BNB Smart Chain) in the HTML; a saved network
+      // overrides the default.
+      let ownerWallets = {};
+      try {
+        const w = await api('/api/owner/wallets', { owner: true });
+        ownerWallets = w.wallets || {};
+        const show = (label, addr, net) => addr
+          ? '<div class="kv"><span><b>' + label + '</b>' + (net ? ' • ' + esc(net) : '') + '<br><span class="muted">' + esc(addr) + '</span></span><button class="btn" data-copy-wallet="' + esc(addr) + '">Copy</button></div>'
+          : '<div class="kv"><span><b>' + label + '</b></span><span class="muted">Not saved yet</span></div>';
+        $('walletSaved').innerHTML = show('Bitget', ownerWallets.bitgetAddress, ownerWallets.bitgetNetwork) + show('Binance', ownerWallets.binanceAddress, ownerWallets.binanceNetwork);
+        if (ownerWallets.bitgetAddress) $('walletBitgetAddr').value = ownerWallets.bitgetAddress;
+        if (ownerWallets.bitgetNetwork) $('walletBitgetNet').value = ownerWallets.bitgetNetwork;
+        if (ownerWallets.binanceAddress) $('walletBinanceAddr').value = ownerWallets.binanceAddress;
+        if (ownerWallets.binanceNetwork) $('walletBinanceNet').value = ownerWallets.binanceNetwork;
+        const updateConvDest = () => {
+          const ex = $('convExchange').value;
+          const addr = ex === 'bitget' ? ownerWallets.bitgetAddress : ownerWallets.binanceAddress;
+          const net = ex === 'bitget' ? ownerWallets.bitgetNetwork : ownerWallets.binanceNetwork;
+          $('convDestWallet').textContent = addr ? ('Destination wallet: ' + addr + (net ? ' (' + net + ')' : '')) : '';
+        };
+        updateConvDest();
+        $('convExchange').addEventListener('change', updateConvDest);
+        document.querySelectorAll('[data-copy-wallet]').forEach((el) => el.addEventListener('click', async () => {
+          try { await navigator.clipboard.writeText(el.dataset.copyWallet); msg('Wallet address copied.'); }
+          catch (e) { msg('Copy this address: ' + el.dataset.copyWallet, false); }
+        }));
+      } catch (e) { $('walletSaved').innerHTML = '<p class="muted">Could not load wallets.</p>'; }
       $('itAccount').innerHTML = '<option value="">Pick an account…</option>' +
         d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + ' • ' + esc(a.referral_code) + '</option>').join('');
       $('ownerCodes').innerHTML = d.pendingCodes.length ? d.pendingCodes.map((x) => {
@@ -1079,6 +1108,15 @@
     try {
       await api('/api/owner/pkr-usdt', { owner: true, method: 'POST', body: { pkrAmount: $('convPkr').value, usdtAmount: $('convUsdt').value, rate: $('convRate').value, exchange: $('convExchange').value, reference: $('convRef').value } });
       msg('Conversion recorded.');
+      openOwner();
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- Owner wallets (save) ----------
+  $('walletSaveBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/owner/wallets', { owner: true, method: 'POST', body: { bitgetAddress: $('walletBitgetAddr').value, binanceAddress: $('walletBinanceAddr').value, bitgetNetwork: $('walletBitgetNet').value, binanceNetwork: $('walletBinanceNet').value } });
+      msg('Wallets saved.');
       openOwner();
     } catch (e) { msg(errText(e), false); }
   });

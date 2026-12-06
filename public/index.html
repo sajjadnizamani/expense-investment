@@ -577,6 +577,7 @@
         <label>Rate (PKR per USDT)</label><input id="convRate" type="number" min="0" step="0.01" placeholder="290">
         <label>Exchange</label>
         <select id="convExchange"><option value="binance">Binance</option><option value="bitget">Bitget</option></select>
+        <p class="muted" id="convDestWallet"></p>
         <label>Reference</label><input id="convRef" type="text" placeholder="P2P order / txn ref">
         <button class="btn gold" id="convBtn">Record conversion</button>
         <h3 style="margin-top:16px">Conversion history</h3>
@@ -592,6 +593,18 @@
         <div class="btn-row"><button class="btn" id="profitPreviewBtn">Preview</button></div>
         <p class="muted" id="profitPreview"></p>
         <button class="btn gold" id="profitDistBtn" disabled>Distribute profit</button>
+      </div>
+    </div>
+    <div class="grid" id="ownerPanels5" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>My wallets</h3>
+        <p class="muted">Your own Binance and Bitget USDT deposit addresses. Saved here once — the PKR → USDT form then shows the destination wallet for the exchange you pick. Only you can see these.</p>
+        <div id="walletSaved"></div>
+        <label>Bitget USDT address</label><input id="walletBitgetAddr" type="text" placeholder="0x…">
+        <label>Bitget network</label><input id="walletBitgetNet" type="text" value="BEP20 (BNB Smart Chain)">
+        <label>Binance USDT address</label><input id="walletBinanceAddr" type="text" placeholder="0x…">
+        <label>Binance network</label><input id="walletBinanceNet" type="text" placeholder="e.g. BEP20 (BNB Smart Chain)">
+        <button class="btn gold" id="walletSaveBtn">Save wallets</button>
       </div>
     </div>
   </section>

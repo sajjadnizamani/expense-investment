@@ -99,6 +99,17 @@ CREATE TABLE IF NOT EXISTS pkr_usdt_conversions (
 );
 CREATE INDEX IF NOT EXISTS idx_conv_created ON pkr_usdt_conversions(created_at DESC);
 
+-- Owner wallet settings (2026-12-06): the owner's own Binance + Bitget
+-- USDT deposit addresses, so PKR->USDT conversions and payouts go to the
+-- right place. OWNER ONLY — these addresses must never appear in any
+-- public endpoint or public HTML. Key/value store; only the keys the
+-- owner saves exist. No address is ever hardcoded in the repo.
+CREATE TABLE IF NOT EXISTS owner_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Notification read-state (2026-12-06): one row per account — the time
 -- the member last marked all notifications seen. The feed itself is
 -- derived from the token_ledger (no per-notification rows), so nothing

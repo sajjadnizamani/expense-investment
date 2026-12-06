@@ -481,6 +481,84 @@ function router() {
     }
   });
 
+  // ---------- Owner wallets (Binance + Bitget USDT deposit addresses) --
+  // The owner's own deposit addresses, saved once and reused by the
+  // PKR -> USDT tracker (the conversion form shows the destination
+  // wallet for the picked exchange). OWNER ONLY: these addresses must
+  // never appear in any public endpoint or public HTML. No address is
+  // ever hardcoded — the owner pastes each one in the panel.
+  // Address validation: EVM-style 0x + 40 hex chars, or TRON-style
+  // 'T' + 33 base58 chars (accepted for future use, not required).
+  const EVM_ADDR = /^0x[0-9a-fA-F]{40}$/;
+  const TRON_ADDR = /^T[1-9A-HJ-NP-Za-km-z]{33}$/;
+  const WALLET_KEYS = ['bitget_address', 'binance_address', 'bitget_network', 'binance_network'];
+  const WALLET_FIELDS = {
+    bitgetAddress: 'bitget_address',
+    binanceAddress: 'binance_address',
+    bitgetNetwork: 'bitget_network',
+    binanceNetwork: 'binance_network',
+  };
+  async function readWallets() {
+    const rows = await pool.query(
+      "SELECT key, value FROM owner_settings WHERE key IN ('bitget_address','binance_address','bitget_network','binance_network')"
+    );
+    const w = { bitgetAddress: null, binanceAddress: null, bitgetNetwork: null, binanceNetwork: null };
+    for (const r of rows.rows) {
+      if (r.key === 'bitget_address') w.bitgetAddress = r.value;
+      if (r.key === 'binance_address') w.binanceAddress = r.value;
+      if (r.key === 'bitget_network') w.bitgetNetwork = r.value;
+      if (r.key === 'binance_network') w.binanceNetwork = r.value;
+    }
+    return w;
+  }
+  function validWalletAddress(addr) {
+    return EVM_ADDR.test(addr) || TRON_ADDR.test(addr);
+  }
+
+  r.get('/wallets', needOwner, async (req, res) => {
+    try {
+      res.json({ ok: true, wallets: await readWallets() });
+    } catch (e) {
+      console.error('wallets read error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Save: only the fields present in the body are touched. A provided
+  // address is validated first (whole request rejected on a bad one);
+  // an empty string clears that field; an absent field is left alone.
+  r.post('/wallets', needOwner, async (req, res) => {
+    const body = req.body || {};
+    const updates = [];
+    for (const [field, key] of Object.entries(WALLET_FIELDS)) {
+      if (!(field in body)) continue;
+      const v = String(body[field] ?? '').trim();
+      if (v === '') { updates.push({ key, value: null }); continue; }
+      if (key.endsWith('_address') && !validWalletAddress(v)) {
+        return bad(res, 400, 'address_invalid', { field });
+      }
+      updates.push({ key, value: v.slice(0, 100) });
+    }
+    try {
+      for (const u of updates) {
+        if (u.value === null) {
+          await pool.query('DELETE FROM owner_settings WHERE key = $1', [u.key]);
+        } else {
+          await pool.query(
+            `INSERT INTO owner_settings (key, value) VALUES ($1,$2)
+             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
+            [u.key, u.value]
+          );
+        }
+      }
+      await ownerAction(pool, 'wallets_saved', null, { fields: updates.map((u) => u.key) });
+      res.json({ ok: true, wallets: await readWallets() });
+    } catch (e) {
+      console.error('wallets save error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   // ---------- Profit distribution (percentage profit to members) ----------
   // The owner trades and pays members a percentage profit from his own
   // trading. Members see only the credit ("Profit share") and the
