@@ -65,13 +65,18 @@
           <span class="change-badge" id="heroChangeBadge">24h change: —</span>
           <button class="btn gold" id="startEarningBtn" type="button">Start earning ↓</button>
         </div>
+        <div class="hero-tabs" role="tablist" aria-label="Market">
+          <button id="heroBtcBtn" class="btn ghost tf-btn active" type="button">BTC</button>
+          <button id="heroGoldBtn" class="btn ghost tf-btn" type="button">Gold</button>
+        </div>
         <canvas class="hero-chart" id="heroChart" width="640" height="200"></canvas>
-        <p class="muted">Live XP candles from prices sampled by this server. Lower bars show how many prices were sampled in each bucket.</p>
+        <p class="muted">Live BTC and Gold candles from Binance — real market data. Lower bars show real Binance trading volume. Tap BTC or Gold above to switch.</p>
+        <p class="muted" id="marketNote"></p>
         <div class="stats-strip">
           <div class="stat"><span>1 XP</span><b class="xp" id="homeXpPrice">—</b></div>
-          <div class="stat"><span>1 XP (USD)</span><b id="homeXpUsd">—</b></div>
+          <div class="stat"><span>24h High / Low (USDT)</span><b id="homeXpUsd">—</b></div>
           <div class="stat"><span>24h change</span><b id="homeXp24h">—</b></div>
-          <div class="stat"><span>Remaining (PKR)</span><b id="homeRemaining">—</b></div>
+          <div class="stat"><span>Remaining (USDT)</span><b id="homeRemaining">—</b></div>
         </div>
         <p class="muted" id="priceNote"></p>
       </div>
@@ -254,7 +259,7 @@
         <h2>XP Wallet</h2>
         <div class="kv"><span>ATM Balance</span><b class="xp" id="wAtm">—</b></div>
         <div class="kv"><span>Cash Wallet</span><b class="xp" id="wCash">—</b></div>
-        <div class="kv"><span>Total Remaining (PKR)</span><b id="wRemaining">—</b></div>
+        <div class="kv"><span>Total Remaining (USDT)</span><b id="wRemaining">—</b></div>
         <h3 style="margin-top:16px">Move ATM → Cash</h3>
         <p class="muted" id="moveRule">Minimum 30 XP.</p>
         <label>Amount (XP)</label>
@@ -319,9 +324,9 @@
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
         <h2>Trade XP</h2>
-        <div class="kv"><span>XP price (PKR)</span><b class="xp" id="tXpPrice">—</b></div>
-        <div class="kv"><span>XP price (USD)</span><b id="tXpUsd">—</b></div>
-        <div class="kv"><span>24h High / Low</span><b id="tXp24hHL">—</b></div>
+        <div class="kv"><span>1 XP price</span><b class="xp" id="tXpPrice">—</b></div>
+        <div class="kv"><span>1 XP (USDT)</span><b id="tXpUsd">—</b></div>
+        <div class="kv"><span>24h High / Low (USDT)</span><b id="tXp24hHL">—</b></div>
         <div class="kv"><span>24h change</span><b id="tXp24h">—</b></div>
         <p class="muted" id="tXp24hSince"></p>
         <div class="kv"><span>Available ATM</span><b class="xp" id="tAtm">—</b></div>
@@ -358,10 +363,10 @@
           <button class="btn ghost mm-btn" data-mm="cross">Cross</button>
         </div>
         <p class="muted" id="posPreview">Notional: —</p>
-        <label>Take-Profit price (PKR, optional)</label>
-        <input id="posTp" type="number" min="0" step="0.01" placeholder="Above entry for LONG">
-        <label>Stop-Loss price (PKR, optional)</label>
-        <input id="posSl" type="number" min="0" step="0.01" placeholder="Below entry for LONG">
+        <label>Take-Profit price (USDT, optional)</label>
+        <input id="posTp" type="number" min="0" step="0.0001" placeholder="Above entry for LONG">
+        <label>Stop-Loss price (USDT, optional)</label>
+        <input id="posSl" type="number" min="0" step="0.0001" placeholder="Below entry for LONG">
         <button class="btn gold" id="posOpenBtn">Open LONG 10x</button>
         <p class="muted">Perpetual-style: no expiry — close manually, or TP / SL / liquidation closes it. Liquidation (Isolated) loses the margin; Cross can also wipe the ATM balance backing it. TP / SL are checked when the site is polled, not by a 24/7 engine.</p>
       </div>

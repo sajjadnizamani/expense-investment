@@ -1,6 +1,9 @@
 // Member + public API routes for the Expense investment app.
 // Rules implemented here come from the owner's spec (see README.md):
-//  - XP = 1 yuan (live) + Rs. 25; only "XP" is shown, PKR value is Remaining.
+//  - 1 XP = 5 Saudi Riyal (live rate, SAR base — see src/prices.js).
+//    Only "XP" is shown as a unit; the price is displayed in EUR + USDT
+//    + BTC, never PKR, and the formula name never appears on the site.
+//    The wallet Remaining is shown in USDT (the withdrawal currency).
 //  - Registration needs a referral code; referrer gets 10 XP on verification.
 //  - Withdrawal ALWAYS via Cash, minimum 30 XP, owner approval required.
 //  - ATM -> Cash is free when Cash holds >= 30 XP or the account has >= 3
@@ -12,7 +15,7 @@
 //  - 15 verified direct referrals ends the account life (milestone payout).
 const express = require('express');
 const { getPool, withTx, num, statusTagFor } = require('./db');
-const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, round2 } = require('./prices');
+const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, getBtcUsd, getMarketCandles, getGoldLine, xpBtcValue, round2 } = require('./prices');
 const auth = require('./auth');
 const mailer = require('./mailer');
 
@@ -169,8 +172,35 @@ function router() {
       const xp = await getXpPrice(pool);
       const usdPkr = await getUsdPkr(pool);
       const stats = await getXp24hStats(pool);
-      res.json({ ok: true, ...xp, usdPkr, ...stats });
+      const btc = await getBtcUsd(pool);
+      // XP in BTC: the USD value divided by the live BTC price.
+      // Null when the BTC price is unknown — the frontend shows "—".
+      const xpBtc = xpBtcValue(xp.xpUsdt, btc.btcUsd);
+      res.json({ ok: true, ...xp, usdPkr, xpBtc, btcUsd: btc.btcUsd, ...stats });
     } catch (e) {
+      res.status(500).json({ ok: false, error: 'price_unavailable' });
+    }
+  });
+
+  // ---------- public live BTC / Gold market candles (landing scene) ----------
+  // Real Binance klines only, 15m, last 100. symbol = BTCUSDT | PAXGUSDT.
+  // If PAXG klines are unavailable and no cached candles exist, gold
+  // falls back to a live line from sampled gold-api.com prices.
+  r.get('/market-candles', async (req, res) => {
+    try {
+      const symbol = String(req.query.symbol || 'BTCUSDT').toUpperCase();
+      if (symbol !== 'BTCUSDT' && symbol !== 'PAXGUSDT') {
+        return res.status(400).json({ ok: false, error: 'symbol_invalid' });
+      }
+      const out = await getMarketCandles(pool, symbol);
+      if (out.candles.length) return res.json(out);
+      if (symbol === 'PAXGUSDT') {
+        const line = await getGoldLine(pool);
+        return res.json(line);
+      }
+      return res.json(out);
+    } catch (e) {
+      console.error('market-candles error', e.message);
       res.status(500).json({ ok: false, error: 'price_unavailable' });
     }
   });
@@ -433,6 +463,9 @@ function router() {
         xpPkr: xp.xpPkr,
         xpStale: xp.stale,
         remainingPkr: xp.xpPkr ? round2((num(a.atm_xp) + num(a.cash_xp)) * xp.xpPkr) : null,
+        // Wallet value in USDT (the withdrawal currency) — the site
+        // displays this, never the PKR value.
+        remainingUsdt: xp.xpUsdt ? round2((num(a.atm_xp) + num(a.cash_xp)) * xp.xpUsdt) : null,
       });
     } catch (e) {
       console.error('me error', e.message);

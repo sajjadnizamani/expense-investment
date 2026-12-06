@@ -1,18 +1,22 @@
 // Live prices with a database-backed cache, so the values survive the
 // hosting free tier sleeping and the database pausing.
-//   XP price: 1 XP in PKR (live CNY->PKR rate + Rs. 25 — formula lives only
-//   in this comment and the docs, never on the site itself).
+//   XP price: 1 XP = 5 Saudi Riyal (live rate from open.er-api.com,
+//   SAR base). The formula lives only in this comment and the docs —
+//   it is never shown on the site itself, and the words "Saudi Riyal"
+//   / "SAR" / "riyal" never appear in any user-visible text.
+//   xpUsd = 5 x rates.USD, xpEur = 5 x rates.EUR,
+//   xpPkr (internal only) = 5 x rates.PKR.
 //   USD/PKR: live rate, used for the dollar value of withdrawals and XP.
-// Sources (all free, no key): open.er-api.com (FX).
+// Sources (all free, no key): open.er-api.com (FX), api.binance.com /
+// data-api.binance.vision (BTC + Gold klines, BTC ticker),
+// api.coingecko.com (BTC fallback), api.gold-api.com (gold fallback).
 // If a source is unreachable the last cached value is used and flagged stale.
 //
 // XP price candles: the XP price is sampled into xp_prices (at most one
 // row per 10 minutes) whenever it is read, and getXpCandles buckets those
 // real samples per timeframe. Candles are never fabricated — if history is
 // thin, only what exists is returned.
-const XP_RS_ADDON = 25;
-const OZ_GRAMS = 31.1035; // troy ounce in grams (kept for the one-time gold conversion)
-const CNY_URL = 'https://open.er-api.com/v6/latest/CNY';
+const SAR_URL = 'https://open.er-api.com/v6/latest/SAR';
 const USD_URL = 'https://open.er-api.com/v6/latest/USD';
 
 async function fetchJson(url, timeoutMs = 8000) {
@@ -49,6 +53,22 @@ function round2(n) {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+function round4(n) {
+  return Math.round((n + Number.EPSILON) * 10000) / 10000;
+}
+
+function round8(n) {
+  return Math.round((n + Number.EPSILON) * 100000000) / 100000000;
+}
+
+// 1 XP in BTC, from the USD value and the live BTC price.
+// Returns the 8-decimal value, or null when the BTC price is unknown —
+// never a fabricated number; the frontend shows "—" for BTC then.
+function xpBtcValue(xpUsdt, btcUsd) {
+  if (!xpUsdt || xpUsdt <= 0 || !btcUsd || btcUsd <= 0) return null;
+  return round8(xpUsdt / btcUsd);
+}
+
 // Record an XP price sample (at most one row per 10 minutes) so the
 // terminal chart has real history. Never throws — sampling must not break
 // a price read.
@@ -65,7 +85,25 @@ async function sampleXpPrice(pool, xpPkr) {
   }
 }
 
-// 1 XP in PKR. Returns { xpPkr, cnyPkr, stale, updatedAt, error? }
+// Pure rate math (unit-testable): 1 XP = 5 Saudi Riyal, from an
+// open.er-api.com SAR-base rates object. Returns
+// { xpPkr, xpUsdt, xpEur } or all-null when a rate is missing — never
+// a fabricated number.
+function xpValuesFromRates(rates) {
+  const usd = parseFloat(rates && rates.USD);
+  const eur = parseFloat(rates && rates.EUR);
+  const pkr = parseFloat(rates && rates.PKR);
+  if (!usd || usd <= 0 || !eur || eur <= 0 || !pkr || pkr <= 0) {
+    return { xpPkr: null, xpUsdt: null, xpEur: null };
+  }
+  return { xpPkr: round2(5 * pkr), xpUsdt: round4(5 * usd), xpEur: round4(5 * eur) };
+}
+
+// 1 XP in USD, EUR and PKR (internal). Returns
+// { xpPkr, xpUsdt, xpEur, stale, updatedAt, error? }.
+// 1 XP = 5 Saudi Riyal, from the open.er-api.com SAR feed:
+// xpUsd = 5 x rates.USD, xpEur = 5 x rates.EUR,
+// xpPkr = 5 x rates.PKR (internal only — the site displays EUR/USDT/BTC).
 async function getXpPrice(pool) {
   const cached = await getCached(pool, 'xp', 3600);
   if (cached && cached.ageSec < 3600) {
@@ -73,10 +111,9 @@ async function getXpPrice(pool) {
     return { ...cached.value, stale: false, updatedAt: cached.updatedAt };
   }
   try {
-    const data = await fetchJson(CNY_URL);
-    const cnyPkr = data && data.rates && data.rates.PKR;
-    if (!cnyPkr || cnyPkr <= 0) throw new Error('No PKR rate in CNY feed');
-    const value = { xpPkr: round2(cnyPkr + XP_RS_ADDON), cnyPkr: round2(cnyPkr) };
+    const data = await fetchJson(SAR_URL);
+    const value = xpValuesFromRates(data && data.rates);
+    if (!value.xpPkr) throw new Error('Missing rates in SAR feed');
     await setCached(pool, 'xp', value);
     await sampleXpPrice(pool, value.xpPkr);
     return { ...value, stale: false, updatedAt: new Date().toISOString() };
@@ -85,7 +122,7 @@ async function getXpPrice(pool) {
       await sampleXpPrice(pool, cached.value.xpPkr);
       return { ...cached.value, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
     }
-    return { xpPkr: null, cnyPkr: null, stale: true, updatedAt: null, error: String(e.message || e) };
+    return { xpPkr: null, xpUsdt: null, xpEur: null, stale: true, updatedAt: null, error: String(e.message || e) };
   }
 }
 
@@ -106,9 +143,7 @@ async function getUsdPkr(pool) {
 
 // XP price candles from real sampled prices.
 // tf = '15m' | '1h' | '1d'. Returns { tf, candles, historyGrowing }.
-// Each candle also carries n = how many live prices were sampled in
-// that bucket (a real activity count — the hero chart draws it as the
-// lower bars; it is NOT trade volume, and it is never labelled as such).
+// Each candle is plain OHLC { t, o, h, l, c } — never fabricated.
 const TF_MINUTES = { '15m': 15, '1h': 60, '1d': 1440 };
 async function getXpCandles(pool, tf) {
   const tfKey = TF_MINUTES[tf] ? tf : '15m';
@@ -121,12 +156,11 @@ async function getXpCandles(pool, tf) {
     const t = new Date(row.sampled_at).getTime();
     const key = Math.floor(t / bucketMs);
     const p = parseFloat(row.price_pkr);
-    if (!buckets.has(key)) buckets.set(key, { t: key * bucketMs, o: p, h: p, l: p, c: p, n: 0 });
+    if (!buckets.has(key)) buckets.set(key, { t: key * bucketMs, o: p, h: p, l: p, c: p });
     const b = buckets.get(key);
     b.h = Math.max(b.h, p);
     b.l = Math.min(b.l, p);
     b.c = p;
-    b.n += 1;
   }
   const candles = [...buckets.values()].sort((a, b) => a.t - b.t).slice(-96);
   return { tf: tfKey, candles, historyGrowing: candles.length < 4 };
@@ -219,4 +253,123 @@ async function getP2pRate(pool) {
   }
 }
 
-module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, round2, XP_RS_ADDON, OZ_GRAMS };
+// Live BTC price in USD. Primary: Binance public ticker (no key).
+// Fallback: CoinGecko simple price (no key). Cached 60 seconds.
+// Never throws: on any failure it returns the last cached value
+// flagged stale, or btcUsd null — the XP price in BTC is then shown
+// as "—", never a fabricated number.
+const BTC_TICKER_URL = 'https://api.binance.com/api/v3/ticker/price?symbol=BTCUSDT';
+const BTC_CG_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd';
+const BTC_TTL_SEC = 60;
+async function getBtcUsd(pool) {
+  const cached = await getCached(pool, 'btcusd', BTC_TTL_SEC);
+  if (cached && cached.ageSec < BTC_TTL_SEC) {
+    return { btcUsd: cached.value.btcUsd, stale: false, updatedAt: cached.updatedAt };
+  }
+  try {
+    let price = null;
+    try {
+      const t = await fetchJson(BTC_TICKER_URL);
+      price = parseFloat(t && t.price);
+    } catch (e) { /* fall through to CoinGecko */ }
+    if (!price || price <= 0) {
+      const cg = await fetchJson(BTC_CG_URL);
+      price = parseFloat(cg && cg.bitcoin && cg.bitcoin.usd);
+    }
+    if (!price || price <= 0) throw new Error('No BTC price from Binance or CoinGecko');
+    const value = { btcUsd: round2(price) };
+    await setCached(pool, 'btcusd', value);
+    return { ...value, stale: false, updatedAt: new Date().toISOString() };
+  } catch (e) {
+    if (cached) {
+      return { btcUsd: cached.value.btcUsd, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
+    }
+    return { btcUsd: null, stale: true, updatedAt: null, error: String(e.message || e) };
+  }
+}
+
+// Live BTC / Gold market candles for the landing-page trading scene.
+// Real Binance klines only (15m, last 100) — never fabricated.
+// symbol = 'BTCUSDT' (Bitcoin) or 'PAXGUSDT' (PAX Gold, tracks gold).
+// Primary: api.binance.com. Fallback: data-api.binance.vision, the
+// public market-data endpoint (same real Binance data, reachable from
+// restricted locations). Cached 60 seconds, DB-backed. Never throws:
+// on any failure the last cached candles are returned flagged stale,
+// or an empty list. The frontend keeps showing the last good candles.
+const KLINES_URLS = [
+  'https://api.binance.com/api/v3/klines?symbol=%SYM%&interval=15m&limit=100',
+  'https://data-api.binance.vision/api/v3/klines?symbol=%SYM%&interval=15m&limit=100',
+];
+const KLINES_TTL_SEC = 60;
+function parseKlines(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const k of raw) {
+    if (!Array.isArray(k) || k.length < 6) continue;
+    const t = Number(k[0]);
+    const o = parseFloat(k[1]);
+    const h = parseFloat(k[2]);
+    const l = parseFloat(k[3]);
+    const c = parseFloat(k[4]);
+    const v = parseFloat(k[5]);
+    if (!Number.isFinite(t) || ![o, h, l, c, v].every(Number.isFinite)) continue;
+    out.push({ t, o: round4(o), h: round4(h), l: round4(l), c: round4(c), v: round4(v) });
+  }
+  return out;
+}
+async function getMarketCandles(pool, symbol) {
+  const key = 'klines-' + symbol;
+  const cached = await getCached(pool, key, KLINES_TTL_SEC);
+  if (cached && cached.ageSec < KLINES_TTL_SEC) {
+    return { ok: true, symbol, mode: 'candles', candles: cached.value.candles || [], stale: false, updatedAt: cached.updatedAt };
+  }
+  let lastErr = null;
+  for (const tpl of KLINES_URLS) {
+    try {
+      const raw = await fetchJson(tpl.replace('%SYM%', symbol));
+      const candles = parseKlines(raw);
+      if (!candles.length) throw new Error('No klines returned');
+      await setCached(pool, key, { candles });
+      return { ok: true, symbol, mode: 'candles', candles, stale: false, updatedAt: new Date().toISOString() };
+    } catch (e) { lastErr = e; }
+  }
+  if (cached) {
+    return { ok: true, symbol, mode: 'candles', candles: cached.value.candles || [], stale: true, updatedAt: cached.updatedAt, error: String(lastErr && lastErr.message || lastErr) };
+  }
+  return { ok: true, symbol, mode: 'candles', candles: [], stale: true, updatedAt: null, error: String(lastErr && lastErr.message || lastErr) };
+}
+
+// Gold line fallback: when PAXG klines are unavailable AND no cached
+// candles exist, gold is drawn as a live line from sampled gold prices.
+// Source: gold-api.com XAU/USD (free, no key). The server samples the
+// price into the DB cache (at most one sample per 5 minutes, last 96
+// kept) so the line grows from real samples only — never fabricated.
+const GOLD_URL = 'https://api.gold-api.com/price/XAU';
+const GOLD_LINE_TTL_SEC = 300;
+async function getGoldLine(pool) {
+  const cached = await getCached(pool, 'gold-line', 24 * 3600);
+  let prices = (cached && Array.isArray(cached.value.prices)) ? cached.value.prices.slice(-96) : [];
+  let price = prices.length ? prices[prices.length - 1].p : null;
+  let stale = false;
+  let updatedAt = cached ? cached.updatedAt : null;
+  try {
+    const d = await fetchJson(GOLD_URL);
+    const p = parseFloat(d && d.price);
+    if (!p || p <= 0) throw new Error('No gold price in feed');
+    price = round2(p);
+    const lastT = prices.length ? prices[prices.length - 1].t : 0;
+    if (Date.now() - lastT > 5 * 60 * 1000) {
+      prices.push({ t: Date.now(), p: price });
+      prices = prices.slice(-96);
+    }
+    await setCached(pool, 'gold-line', { prices });
+    stale = false;
+    updatedAt = new Date().toISOString();
+  } catch (e) {
+    stale = true;
+    if (!prices.length) return { ok: true, symbol: 'PAXGUSDT', mode: 'line', prices: [], price: null, stale: true, updatedAt: null, error: String(e.message || e) };
+  }
+  return { ok: true, symbol: 'PAXGUSDT', mode: 'line', prices, price, stale, updatedAt };
+}
+
+module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, getBtcUsd, getMarketCandles, getGoldLine, parseKlines, xpBtcValue, xpValuesFromRates, round2, round4, round8 };

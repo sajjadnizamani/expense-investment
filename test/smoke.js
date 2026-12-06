@@ -1,7 +1,8 @@
 // End-to-end smoke test against an in-memory Postgres (pg-mem).
 // Run: npm test        (no real database, no network accounts needed)
 // Prices are seeded into the DB cache right after section 1, so every
-// XP/USD math below is deterministic (1 XP = 66.47 PKR, USD = 276.10 PKR).
+// XP/USD math below is deterministic (seeded: 1 XP = 368.21 PKR /
+// 1.3333 USDT / 1.2318 EUR, USD = 276.10 PKR, BTC = 90000 USD).
 // The live price check in section 1 is the only soft/live part.
 process.env.PG_MEM = '1';
 process.env.ADMIN_PIN = '1234';
@@ -10,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert/strict');
 const { getPool, runSchema, convertGoldHoldings } = require('../src/db');
-const { getXp24hStats } = require('../src/prices');
+const { getXp24hStats, parseKlines, getGoldLine, getBtcUsd, xpBtcValue, xpValuesFromRates } = require('../src/prices');
 const { createApp } = require('../src/appFactory');
 const mailer = require('../src/mailer');
 
@@ -68,20 +69,24 @@ async function main() {
 
     // Seed deterministic prices for the rest of the run: a fresh cache row
     // (< 1h old) is used without any live fetch, so every XP/USD math
-    // below is exact. 1 XP = 66.47 PKR, USD = 276.10 PKR, gold $3800/oz.
+    // below is exact. Seeded: 1 XP = 368.21 PKR / 1.3333 USDT / 1.2318 EUR,
+    // USD = 276.10 PKR, BTC = 90000 USD, gold $3800/oz.
     await pool.query(
       `INSERT INTO price_cache (key, value_json, updated_at) VALUES
-       ('xp', '{"xpPkr":66.47,"cnyPkr":41.47}'::jsonb, now()),
+       ('xp', '{"xpPkr":368.21,"xpUsdt":1.3333,"xpEur":1.2318}'::jsonb, now()),
        ('usdpkr', '{"usdPkr":276.10}'::jsonb, now()),
+       ('btcusd', '{"btcUsd":90000}'::jsonb, now()),
        ('gold', '{"usdPerOz":3800}'::jsonb, now())
        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
     );
     r = await call('GET', '/api/token-price');
-    ok('seeded token-price is deterministic', r.status === 200 && r.data.xpPkr === 66.47 && r.data.usdPkr === 276.10 && r.data.stale === false);
+    ok('seeded token-price is deterministic', r.status === 200 && r.data.xpPkr === 368.21 && r.data.xpUsdt === 1.3333 && r.data.xpEur === 1.2318 && r.data.xpBtc === 0.00001481 && r.data.usdPkr === 276.10 && r.data.stale === false);
+    // Keep the seeded EUR/USDT ratio when the PKR price is moved, so
+    // the triple stays internally consistent inside fixtures.
     const setXpPrice = async (v) => {
       await pool.query(
         "UPDATE price_cache SET value_json = $1::jsonb, updated_at = now() WHERE key = 'xp'",
-        [JSON.stringify({ xpPkr: v, cnyPkr: Math.round((v - 25) * 100) / 100 })]
+        [JSON.stringify({ xpPkr: v, xpUsdt: Math.round((v * 1.3333 / 368.21) * 10000) / 10000, xpEur: Math.round((v * 1.2318 / 368.21) * 10000) / 10000 })]
       );
     };
 
@@ -227,10 +232,10 @@ async function main() {
     r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wdId }, ownerToken);
     ok('one-tap approve (no code) marks withdrawal Sent', r.status === 200 && r.data.status === 'sent' && r.data.method === 'wallet');
     ok('withdrawal fee is flat 0.2 XP, net 29.8 XP', r.data.feeXp === 0.2 && r.data.netXp === 29.8);
-    ok('withdrawal USD math: 29.8 x 66.47 / 276.10 = $7.17', r.data.amountUsd === 7.17);
+    ok('withdrawal USD math: 29.8 x 368.21 / 276.10 = $39.74', r.data.amountUsd === 39.74);
     ok('receipt carries the wallet address', r.data.accountNumber === ALI_WALLET);
     const wdUsd = await pool.query('SELECT amount_usd FROM withdrawals WHERE id = $1', [wdId]);
-    ok('USD amount stored on the withdrawal row', Number(wdUsd.rows[0].amount_usd) === 7.17);
+    ok('USD amount stored on the withdrawal row', Number(wdUsd.rows[0].amount_usd) === 39.74);
     const aliCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='ali@test.local'");
     ok('Cash debited on send (60 - 30)', Number(aliCash.rows[0].cash_xp) === 30);
     const rootAtmAfterWd = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
@@ -273,13 +278,13 @@ async function main() {
     );
     r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: saraWd.rows[0].id }, ownerToken);
     ok('wallet withdrawal approved and sent (no code)', r.status === 200 && r.data.status === 'sent' && r.data.method === 'wallet');
-    ok('Sara withdrawal fee 0.2 XP, net 29.8 XP, $7.17', r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 7.17);
+    ok('Sara withdrawal fee 0.2 XP, net 29.8 XP, $39.74', r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 39.74);
     const saraCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='sara@test.local'");
     ok('Sara Cash debited on send (30 - 30)', Number(saraCash.rows[0].cash_xp) === 0);
     const rootAtmAfterSara = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
     ok('Sara withdrawal credited to root ATM (65 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 95);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
-    ok('today withdrawals box counts both sends in USD', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - 14.34) < 0.01);
+    ok('today withdrawals box counts both sends in USD', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - 79.48) < 0.01);
     r = await call('DELETE', '/api/payout-accounts/' + saraPaId, null, saraToken);
     ok('saved wallet address deleted', r.status === 200);
     r = await call('GET', '/api/payout-accounts', null, saraToken);
@@ -417,7 +422,7 @@ async function main() {
       "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='tag@test.local') ORDER BY id DESC LIMIT 1"
     );
     r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: tagWd.rows[0].id }, ownerToken);
-    ok('tag member withdrawal sent', r.status === 200 && r.data.status === 'sent' && r.data.amountUsd === 7.17);
+    ok('tag member withdrawal sent', r.status === 200 && r.data.status === 'sent' && r.data.amountUsd === 39.74);
     r = await call('GET', '/api/me', null, tagToken);
     ok('after the send the tag falls back to "active" (ATM 55 left)', r.data.statusTag === 'active');
 
@@ -444,21 +449,21 @@ async function main() {
     // position math, TP/SL, isolated + cross liquidation.
     // (a) Gold conversion migration: holdings convert at the last saved
     // gold price; with no saved price they are left untouched.
-    const XP_PER_GRAM = Math.round(((3800 / 31.1035) * 276.10 / 66.47) * 100) / 100;
-    ok('gold conversion rate is 507.48 XP/g at seeded prices', XP_PER_GRAM === 507.48);
+    const XP_PER_GRAM = Math.round(((3800 / 31.1035) * 276.10 / 368.21) * 100) / 100;
+    ok('gold conversion rate is 91.61 XP/g at seeded prices', XP_PER_GRAM === 91.61);
     r = await call('POST', '/api/owner/create-account', {
       name: 'Gold Holder', email: 'gold@test.local', phone: '03000000004', pin: '2222',
     }, ownerToken);
     ok('gold holder account created', r.status === 200 && !!r.data.accountId);
     await pool.query("UPDATE accounts SET gold_grams = 2 WHERE email='gold@test.local'");
     let conv = await convertGoldHoldings(pool);
-    ok('gold holdings converted to XP', conv.converted === 1 && conv.xpPerGram === 507.48);
+    ok('gold holdings converted to XP', conv.converted === 1 && conv.xpPerGram === 91.61);
     let gh = await pool.query("SELECT atm_xp, gold_grams FROM accounts WHERE email='gold@test.local'");
-    ok('holder ATM credited 2g x 507.48, gold zeroed', Number(gh.rows[0].atm_xp) === 1014.96 && Number(gh.rows[0].gold_grams) === 0);
+    ok('holder ATM credited 2g x 91.61, gold zeroed', Number(gh.rows[0].atm_xp) === 183.22 && Number(gh.rows[0].gold_grams) === 0);
     const ghLed = await pool.query(
       "SELECT amount FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='gold@test.local') AND kind = 'gold_converted'"
     );
-    ok('conversion written to the ledger', ghLed.rows.length === 1 && Number(ghLed.rows[0].amount) === 1014.96);
+    ok('conversion written to the ledger', ghLed.rows.length === 1 && Number(ghLed.rows[0].amount) === 183.22);
     conv = await convertGoldHoldings(pool);
     ok('conversion is idempotent (second run converts 0)', conv.converted === 0);
     r = await call('POST', '/api/owner/create-account', {
@@ -477,7 +482,7 @@ async function main() {
     conv = await convertGoldHoldings(pool);
     ok('conversion runs once a price is saved again', conv.converted === 1);
     gh = await pool.query("SELECT atm_xp, gold_grams FROM accounts WHERE email='gold2@test.local'");
-    ok('second holder ATM credited 507.48, gold zeroed', Number(gh.rows[0].atm_xp) === 507.48 && Number(gh.rows[0].gold_grams) === 0);
+    ok('second holder ATM credited 91.61, gold zeroed', Number(gh.rows[0].atm_xp) === 91.61 && Number(gh.rows[0].gold_grams) === 0);
 
     // (b) XP candles: bucketing from real sampled prices only.
     await pool.query('DELETE FROM xp_prices');
@@ -493,7 +498,7 @@ async function main() {
     const cB = r.data.candles.find((c) => c.t === BUCKET_B);
     ok('15m candles bucket real samples (60/62/60/61)', r.status === 200 && !!cA && cA.o === 60 && cA.h === 62 && cA.l === 60 && cA.c === 61);
     ok('15m second bucket (63/65/63/65)', !!cB && cB.o === 63 && cB.h === 65 && cB.l === 63 && cB.c === 65);
-    ok('candles carry the live XP price', r.data.currentPricePkr === 66.47);
+    ok('candles carry the live XP price', r.data.currentPricePkr === 368.21);
     r = await call('GET', '/api/xp-candles?timeframe=1h');
     const cH = r.data.candles.find((c) => c.t === BUCKET_A);
     ok('1h candle merges both buckets (60/65/60/65)', !!cH && cH.o === 60 && cH.h === 65 && cH.l === 60 && cH.c === 65);
@@ -511,78 +516,78 @@ async function main() {
     ok('margin above ATM rejected', r.status === 400 && r.data.error === 'insufficient_atm');
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 3, marginMode: 'isolated' }, saraToken);
     ok('leverage outside 1/5/10/20/50 rejected', r.status === 400 && r.data.error === 'leverage_invalid');
-    // LONG win: entry 66.47, price +10% to 73.12 -> P/L +665 PKR = +9.09 XP.
-    await setXpPrice(66.47);
+    // LONG win: entry 360, price +10% to 396 -> P/L +3600 PKR = +9.09 XP.
+    await setXpPrice(360);
     let atmBefore = await saraAtm();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
-    ok('LONG 10x opened at 66.47, margin staked', r.status === 200 && r.data.entryPricePkr === 66.47 && r.data.status === 'open');
+    ok('LONG 10x opened at 360, margin staked', r.status === 200 && r.data.entryPricePkr === 360 && r.data.status === 'open');
     const longId = r.data.positionId;
     ok('ATM debited by the margin', (await saraAtm()) === atmBefore - 10);
     r = await call('GET', '/api/positions', null, saraToken);
     const liqLong = r.data.open.find((p) => p.id === longId);
-    ok('isolated LONG liquidation price is 59.82', !!liqLong && liqLong.liquidationPricePkr === 59.82 && liqLong.notionalPkr === 6647);
-    await setXpPrice(73.12);
+    ok('isolated LONG liquidation price is 324', !!liqLong && liqLong.liquidationPricePkr === 324 && liqLong.notionalPkr === 36000);
+    await setXpPrice(396);
     r = await call('GET', '/api/positions', null, saraToken);
     const longLive = r.data.open.find((p) => p.id === longId);
-    ok('LONG +10% move: P/L +665 PKR / +9.09 XP / +100.05%', !!longLive && longLive.pnlPkr === 665 && longLive.pnlXp === 9.09 && longLive.pnlPct === 100.05);
+    ok('LONG +10% move: P/L +3600 PKR / +9.09 XP / +100%', !!longLive && longLive.pnlPkr === 3600 && longLive.pnlXp === 9.09 && longLive.pnlPct === 100);
     r = await call('POST', '/api/positions/close', { positionId: longId }, saraToken);
     ok('manual close credits margin + P/L (10 + 9.09)', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09);
     ok('ATM after LONG win', (await saraAtm()) === atmBefore + 9.09);
-    // SHORT win: entry 66.47, price -10% to 59.82 -> P/L +332.5 PKR = +5.56 XP.
-    await setXpPrice(66.47);
+    // SHORT win: entry 360, price -10% to 324 -> P/L +1800 PKR = +5.56 XP.
+    await setXpPrice(360);
     atmBefore = await saraAtm();
     r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
-    ok('SHORT 5x opened at 66.47', r.status === 200 && r.data.entryPricePkr === 66.47);
+    ok('SHORT 5x opened at 360', r.status === 200 && r.data.entryPricePkr === 360);
     const shortId = r.data.positionId;
-    await setXpPrice(59.82);
+    await setXpPrice(324);
     r = await call('GET', '/api/positions', null, saraToken);
     const shortLive = r.data.open.find((p) => p.id === shortId);
-    ok('SHORT -10% move: P/L +332.5 PKR / +5.56 XP', !!shortLive && shortLive.pnlPkr === 332.5 && shortLive.pnlXp === 5.56);
+    ok('SHORT -10% move: P/L +1800 PKR / +5.56 XP', !!shortLive && shortLive.pnlPkr === 1800 && shortLive.pnlXp === 5.56);
     r = await call('POST', '/api/positions/close', { positionId: shortId }, saraToken);
     ok('SHORT close credits margin + P/L (10 + 5.56)', r.status === 200 && r.data.pnlXp === 5.56 && r.data.creditXp === 15.56);
     ok('ATM after SHORT win', (await saraAtm()) === atmBefore + 5.56);
-    // LONG loss: entry 66.47, price to 63.15 -> P/L -166 PKR = -2.63 XP.
-    await setXpPrice(66.47);
+    // LONG loss: entry 360, price to 342 -> P/L -900 PKR = -2.63 XP.
+    await setXpPrice(360);
     atmBefore = await saraAtm();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
     ok('LONG 5x opened for the loss test', r.status === 200);
     const lossId = r.data.positionId;
-    await setXpPrice(63.15);
+    await setXpPrice(342);
     r = await call('GET', '/api/positions', null, saraToken);
     const lossLive = r.data.open.find((p) => p.id === lossId);
-    ok('LONG -5% move: P/L -166 PKR / -2.63 XP', !!lossLive && lossLive.pnlPkr === -166 && lossLive.pnlXp === -2.63);
+    ok('LONG -5% move: P/L -900 PKR / -2.63 XP', !!lossLive && lossLive.pnlPkr === -900 && lossLive.pnlXp === -2.63);
     r = await call('POST', '/api/positions/close', { positionId: lossId }, saraToken);
     ok('LONG loss close credits margin + P/L (10 - 2.63)', r.status === 200 && r.data.pnlXp === -2.63 && r.data.creditXp === 7.37);
     ok('ATM after LONG loss', (await saraAtm()) === atmBefore - 2.63);
-    // TP hit (LONG): entry 66.47, TP 70, price 70.5 -> closed 'tp'.
-    await setXpPrice(66.47);
+    // TP hit (LONG): entry 360, TP 380, price 385 -> closed 'tp'.
+    await setXpPrice(360);
     atmBefore = await saraAtm();
-    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 70, sl: 60 }, saraToken);
-    ok('LONG with TP 70 / SL 60 opened', r.status === 200);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 380, sl: 330 }, saraToken);
+    ok('LONG with TP 380 / SL 330 opened', r.status === 200);
     const tpId = r.data.positionId;
-    await setXpPrice(70.5);
+    await setXpPrice(385);
     r = await call('GET', '/api/positions', null, saraToken);
     const tpClosed = r.data.closed.find((p) => p.id === tpId);
-    ok('TP hit closes the position with reason tp (+5.72 XP)', !!tpClosed && tpClosed.closeReason === 'tp' && tpClosed.pnlXp === 5.72 && !r.data.open.find((p) => p.id === tpId));
-    ok('ATM after TP close (net +5.72: -10 margin + 15.72 credit)', (await saraAtm()) === Math.round((atmBefore + 5.72) * 100) / 100);
-    // SL hit (SHORT): entry 66.47, SL 70, price 70.5 -> closed 'sl'.
-    await setXpPrice(66.47);
+    ok('TP hit closes the position with reason tp (+6.49 XP)', !!tpClosed && tpClosed.closeReason === 'tp' && tpClosed.pnlXp === 6.49 && !r.data.open.find((p) => p.id === tpId));
+    ok('ATM after TP close (net +6.49: -10 margin + 16.49 credit)', (await saraAtm()) === Math.round((atmBefore + 6.49) * 100) / 100);
+    // SL hit (SHORT): entry 360, SL 380, price 385 -> closed 'sl'.
+    await setXpPrice(360);
     atmBefore = await saraAtm();
-    r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated', sl: 70 }, saraToken);
-    ok('SHORT with SL 70 opened', r.status === 200);
+    r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated', sl: 380 }, saraToken);
+    ok('SHORT with SL 380 opened', r.status === 200);
     const slId = r.data.positionId;
-    await setXpPrice(70.5);
+    await setXpPrice(385);
     r = await call('GET', '/api/positions', null, saraToken);
     const slClosed = r.data.closed.find((p) => p.id === slId);
-    ok('SL hit closes the position with reason sl (-5.72 XP)', !!slClosed && slClosed.closeReason === 'sl' && slClosed.pnlXp === -5.72);
-    ok('ATM after SL close (net -5.72: -10 margin + 4.28 credit)', (await saraAtm()) === Math.round((atmBefore - 5.72) * 100) / 100);
-    // Isolated liquidation: LONG 10x, price to the 59.82 liquidation price.
-    await setXpPrice(66.47);
+    ok('SL hit closes the position with reason sl (-6.49 XP)', !!slClosed && slClosed.closeReason === 'sl' && slClosed.pnlXp === -6.49);
+    ok('ATM after SL close (net -6.49: -10 margin + 3.51 credit)', (await saraAtm()) === Math.round((atmBefore - 6.49) * 100) / 100);
+    // Isolated liquidation: LONG 10x, price to the 324 liquidation price.
+    await setXpPrice(360);
     atmBefore = await saraAtm();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
     ok('LONG opened for isolated liquidation', r.status === 200);
     const liqId = r.data.positionId;
-    await setXpPrice(59.82);
+    await setXpPrice(324);
     r = await call('GET', '/api/positions', null, saraToken);
     const liqClosed = r.data.closed.find((p) => p.id === liqId);
     ok('isolated liquidation: reason liquidation, P/L -10 XP (margin lost)', !!liqClosed && liqClosed.closeReason === 'liquidation' && liqClosed.pnlXp === -10);
@@ -597,14 +602,14 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'cross@test.local', pin: '2222' });
     ok('cross member login works', r.status === 200 && !!r.data.token);
     const crossToken = r.data.token;
-    await setXpPrice(66.47);
+    await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, crossToken);
     ok('LONG 10x Cross opened', r.status === 200);
     const crossId = r.data.positionId;
     r = await call('GET', '/api/positions', null, crossToken);
     const crossLive = r.data.open.find((p) => p.id === crossId);
-    ok('cross liquidation price is 46.53 (margin 10 + ATM 20 backing)', !!crossLive && crossLive.liquidationPricePkr === 46.53);
-    await setXpPrice(46);
+    ok('cross liquidation price is 252 (margin 10 + ATM 20 backing)', !!crossLive && crossLive.liquidationPricePkr === 252);
+    await setXpPrice(250);
     r = await call('GET', '/api/positions', null, crossToken);
     const crossClosed = r.data.closed.find((p) => p.id === crossId);
     ok('cross liquidation: reason liquidation, P/L -30 XP (margin + ATM lost)', !!crossClosed && crossClosed.closeReason === 'liquidation' && crossClosed.pnlXp === -30);
@@ -614,7 +619,7 @@ async function main() {
     r = await call('GET', '/api/positions', null, saraToken);
     const reasons = r.data.closed.map((p) => p.closeReason);
     ok('trade history holds manual + tp + sl + liquidation closes', ['manual', 'tp', 'sl', 'liquidation'].every((x) => reasons.includes(x)));
-    await setXpPrice(66.47);
+    await setXpPrice(360);
 
     // 13. PIN block: 5 wrong logins block the account; owner unblocks it.
     // Start clean: earlier tests already spent wrong-PIN attempts from the
@@ -990,19 +995,19 @@ async function main() {
     ok('usdt purchase still needs min 10 XP', r.status === 400 && r.data.error === 'min_10_xp');
     r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 5000, method: 'jazzcash', receiptRef: 'JAZZ-1' }, saraToken);
     ok('PKR purchase method still works', r.status === 200 && !!r.data.purchaseId);
-    // Re-seed deterministic prices for the USDT math: XP 66.47 PKR and a
-    // fresh P2P rate 290.50 -> 100 XP x 66.47 / 290.50 = 22.88 USDT.
+    // Re-seed deterministic prices for the USDT math: XP 368.21 PKR and a
+    // fresh P2P rate 290.50 -> 100 XP x 368.21 / 290.50 = 126.75 USDT.
     await pool.query(
       `INSERT INTO price_cache (key, value_json, updated_at) VALUES
-       ('xp', '{"xpPkr":66.47,"cnyPkr":41.47}'::jsonb, now()),
+       ('xp', '{"xpPkr":368.21,"xpUsdt":1.3333,"xpEur":1.2318}'::jsonb, now()),
        ('p2p', '{"rate":290.5}'::jsonb, now())
        ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
     );
     r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'usdt', receiptRef: usdtHash }, saraToken);
-    ok('usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 22.88);
+    ok('usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 126.75);
     const usdtPurId = r.data.purchaseId;
     const usdtPur = await pool.query('SELECT * FROM token_purchases WHERE id = $1', [usdtPurId]);
-    ok('usdt purchase row stores method + hash + 0 PKR + expected USDT', usdtPur.rows.length === 1 && usdtPur.rows[0].method === 'usdt' && usdtPur.rows[0].receipt_ref === usdtHash && Number(usdtPur.rows[0].amount_pkr) === 0 && Number(usdtPur.rows[0].amount_usdt) === 22.88);
+    ok('usdt purchase row stores method + hash + 0 PKR + expected USDT', usdtPur.rows.length === 1 && usdtPur.rows[0].method === 'usdt' && usdtPur.rows[0].receipt_ref === usdtHash && Number(usdtPur.rows[0].amount_pkr) === 0 && Number(usdtPur.rows[0].amount_usdt) === 126.75);
     const saraAtmBefore = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
     r = await call('POST', '/api/owner/approve-purchase', { purchaseId: usdtPurId, approve: true }, ownerToken);
     ok('usdt purchase approved', r.status === 200);
@@ -1014,7 +1019,7 @@ async function main() {
     ok('second usdt purchase created for the owner list', r.status === 200 && !!r.data.purchaseId);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     const pendUsdt = (r.data.pendingPurchases || []).find((p) => p.receipt_ref === usdtHash2);
-    ok('owner overview lists the usdt purchase with hash + expected USDT', r.status === 200 && !!pendUsdt && pendUsdt.method === 'usdt' && Number(pendUsdt.amount_usdt) === 11.44);
+    ok('owner overview lists the usdt purchase with hash + expected USDT', r.status === 200 && !!pendUsdt && pendUsdt.method === 'usdt' && Number(pendUsdt.amount_usdt) === 63.38);
     r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pendUsdt.id, approve: false }, ownerToken);
     ok('second usdt purchase rejected to clean up', r.status === 200);
     const home5 = await (await fetch(base + '/')).text();
@@ -1035,10 +1040,10 @@ async function main() {
     r = await call('POST', '/api/owner/wallets', { bitgetAddress: usdtBitget, bitgetNetwork: 'BEP20 (BNB Smart Chain)' }, ownerToken);
     ok('pkr-usdt test wallets saved', r.status === 200 && r.data.wallets.bitgetAddress === usdtBitget);
     r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'pkr-usdt', receiptRef: pkrUsdtHash }, saraToken);
-    ok('pkr-usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 22.88);
+    ok('pkr-usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 126.75);
     const pkrUsdtPurId = r.data.purchaseId;
     const pkrUsdtPur = await pool.query('SELECT * FROM token_purchases WHERE id = $1', [pkrUsdtPurId]);
-    ok('pkr-usdt purchase row stores method + hash + 0 PKR + expected USDT', pkrUsdtPur.rows.length === 1 && pkrUsdtPur.rows[0].method === 'pkr-usdt' && pkrUsdtPur.rows[0].receipt_ref === pkrUsdtHash && Number(pkrUsdtPur.rows[0].amount_pkr) === 0 && Number(pkrUsdtPur.rows[0].amount_usdt) === 22.88);
+    ok('pkr-usdt purchase row stores method + hash + 0 PKR + expected USDT', pkrUsdtPur.rows.length === 1 && pkrUsdtPur.rows[0].method === 'pkr-usdt' && pkrUsdtPur.rows[0].receipt_ref === pkrUsdtHash && Number(pkrUsdtPur.rows[0].amount_pkr) === 0 && Number(pkrUsdtPur.rows[0].amount_usdt) === 126.75);
     const saraAtmBefore2 = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
     r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pkrUsdtPurId, approve: true }, ownerToken);
     ok('pkr-usdt purchase approved', r.status === 200);
@@ -1048,7 +1053,7 @@ async function main() {
     ok('second pkr-usdt purchase created for the owner list', r.status === 200 && !!r.data.purchaseId);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     const pendPkrUsdt = (r.data.pendingPurchases || []).find((p) => p.receipt_ref === pkrUsdtHash2);
-    ok('owner overview lists the pkr-usdt purchase distinctly with hash + expected USDT', r.status === 200 && !!pendPkrUsdt && pendPkrUsdt.method === 'pkr-usdt' && Number(pendPkrUsdt.amount_usdt) === 11.44);
+    ok('owner overview lists the pkr-usdt purchase distinctly with hash + expected USDT', r.status === 200 && !!pendPkrUsdt && pendPkrUsdt.method === 'pkr-usdt' && Number(pendPkrUsdt.amount_usdt) === 63.38);
     r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pendPkrUsdt.id, approve: false }, ownerToken);
     ok('second pkr-usdt purchase rejected to clean up', r.status === 200);
     const home6 = await (await fetch(base + '/')).text();
@@ -1113,7 +1118,7 @@ async function main() {
     );
     const rootAtmBeforeDirect = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
     r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: directWd.rows[0].id, directAtm: true }, ownerToken);
-    ok('direct ATM approval sends with a 15 XP fee (not dollars)', r.status === 200 && r.data.status === 'sent' && r.data.directFeeXp === 15 && r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 7.17);
+    ok('direct ATM approval sends with a 15 XP fee (not dollars)', r.status === 200 && r.data.status === 'sent' && r.data.directFeeXp === 15 && r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 39.74);
     const directCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='direct@test.local'");
     ok('direct member Cash debited amount + 15 XP fee (45 - 30 - 15 = 0)', Number(directCash.rows[0].cash_xp) === 0);
     const rootAtmAfterDirect = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
@@ -1133,10 +1138,10 @@ async function main() {
 
     // 24. Landing hero redesign (owner order 2026-12-06): the headline must
     // state what members actually get, the arrow must follow the real 24h
-    // change (never a fixed decoration), the hero background is a trading
-    // scene built from real candles + real sample counts, and the games
-    // play as labelled previews on the front page.
-    // (a) Candle buckets carry a real sample count n.
+    // change (never a fixed decoration), the hero background is a live
+    // BTC/Gold trading scene (real Binance candles + real volume), and the
+    // games play as labelled previews on the front page.
+    // (a) XP candles are plain OHLC only — the old sample-count field is gone.
     await pool.query('DELETE FROM xp_prices');
     await pool.query(
       `INSERT INTO xp_prices (price_pkr, sampled_at) VALUES
@@ -1146,20 +1151,94 @@ async function main() {
     r = await call('GET', '/api/xp-candles?timeframe=15m');
     const cA24 = r.data.candles.find((c) => c.t === Date.parse('2026-12-06T00:00:00Z'));
     const cB24 = r.data.candles.find((c) => c.t === Date.parse('2026-12-06T00:15:00Z'));
-    ok('candle buckets carry sample counts (n=3 then n=2)', r.status === 200 && !!cA24 && cA24.n === 3 && !!cB24 && cB24.n === 2);
-    ok('candle OHLC unchanged by the count field', cA24.o === 60 && cA24.h === 62 && cA24.l === 60 && cA24.c === 61);
+    ok('xp candles are plain OHLC (no sample-count field)', r.status === 200 && !!cA24 && cA24.n === undefined && !!cB24 && cB24.n === undefined);
+    ok('candle OHLC unchanged', cA24.o === 60 && cA24.h === 62 && cA24.l === 60 && cA24.c === 61);
     // (b) Served landing HTML.
     const home8 = await (await fetch(base + '/')).text();
     ok('hero headline states what members get', home8.includes('Trade XP. Earn Profit.') && home8.includes('Withdraw in USDT.'));
     ok('old motivational headline is gone', !home8.includes('Grow Your XP') && !home8.includes('Earn Real Rewards') && !home8.includes('watch the market climb'));
     ok('hero has the live 24h change badge + Start earning button', home8.includes('id="heroChangeBadge"') && home8.includes('id="startEarningBtn"') && home8.includes('Start earning'));
-    ok('hero caption explains the sample-count bars', home8.includes('how many prices were sampled in each bucket'));
+    ok('hero has the BTC/Gold toggle + live-market caption', home8.includes('id="heroBtcBtn"') && home8.includes('id="heroGoldBtn"') && home8.includes('id="marketNote"') && home8.includes('Live BTC and Gold candles from Binance') && home8.includes('real Binance trading volume'));
+    ok('hero shows no PKR price label', !home8.includes('XP price (PKR)') && !home8.includes('Remaining (PKR)') && !home8.includes('Take-Profit price (PKR') && !home8.includes('Stop-Loss price (PKR') && !home8.includes('Total Remaining (PKR)'));
     ok('landing has the live game previews', home8.includes('id="gamePreviews"') && home8.includes('id="tradePreviewChart"') && home8.includes('id="cbPreview"') && home8.includes('PREVIEW') && home8.includes('login to play for real XP') && home8.includes('login to trade for real'));
-    // (c) Frontend logic: live arrow, previews, demo labelling.
+    // (c) Frontend logic: live arrow, market scene, previews, demo labelling.
     const appJs8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'") && appJs8.includes('chg === 0'));
-    ok('hero chart draws the live price line + sample-count bars', appJs8.includes('drawTradePreview') && appJs8.includes('startCbPreview') && appJs8.includes('Activity bars'));
+    ok('hero scene fetches real BTC/Gold klines with HD canvas', appJs8.includes('/api/market-candles?symbol=') && appJs8.includes('PAXGUSDT') && appJs8.includes('BTCUSDT') && appJs8.includes('fitCanvas') && appJs8.includes('devicePixelRatio') && appJs8.includes('loadMarketCandles') && appJs8.includes('setHeroAsset'));
+    ok('hero chart draws real volume bars (not sample counts)', appJs8.includes('Real Binance volume bars') && !appJs8.includes('Activity bars') && !appJs8.includes('c.n || 1'));
+    ok('XP price format is EUR + USDT + BTC everywhere', appJs8.includes('formatXpPrice') && appJs8.includes('fmtUsdt4') && appJs8.includes('fmtBtc') && appJs8.includes('fmtEur') && appJs8.includes("fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC'"));
+    ok('no PKR in any price display (frontend)', !appJs8.includes("'1 XP = ' + fmt(xp.xpPkr)") && !appJs8.includes("fmt(xp.xpPkr) + ' PKR'") && !appJs8.includes("fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR'") && !appJs8.includes("'Live XP price: ' + fmt(price) + ' PKR'"));
     ok('code breaker preview is a labelled scripted demo', appJs8.includes('Demo secret 4729') && appJs8.includes('scripted preview, no XP involved'));
+    ok('terminal chart axis is USDT', appJs8.includes('axisUsdt') && appJs8.includes('Chart prices in USDT'));
+
+    // 25. Live BTC / Gold market candles (owner order 2026-12-06): the
+    // hero scene shows real Binance klines, never fabricated candles.
+    // (a) Pure kline parser, on a fixed Binance payload.
+    const kl = parseKlines([
+      [1796550300000, '44243.51000000', '44801.90000000', '44243.51000000', '44623.43000000', '799.53064000', 1796551199999, '35624268.96', 89887, '466.91', '20804280.94', '0'],
+      [1796551200000, '44625.27000000', '44862.00000000', '44594.43000000', '44744.57000000', '227.46747000', 1796552099999, '10181064.00', 50000, '100.00', '4000000.00', '0'],
+      'junk', [1, 2],
+    ]);
+    ok('parseKlines maps Binance klines to OHLCV', kl.length === 2 && kl[0].t === 1796550300000 && kl[0].o === 44243.51 && kl[0].h === 44801.9 && kl[0].l === 44243.51 && kl[0].c === 44623.43 && kl[0].v === 799.5306 && kl[1].c === 44744.57);
+    ok('parseKlines skips malformed rows', parseKlines('nope').length === 0 && parseKlines(null).length === 0);
+    // (b) Endpoint: BTC klines (live here via the public market-data
+    // endpoint; a graceful empty list if the source is ever down).
+    r = await call('GET', '/api/market-candles?symbol=BTCUSDT');
+    ok('market-candles BTC returns 200 + candle shape', r.status === 200 && r.data.ok === true && r.data.symbol === 'BTCUSDT' && r.data.mode === 'candles' && Array.isArray(r.data.candles));
+    if (r.data.candles.length) {
+      const k0 = r.data.candles[0];
+      ok('BTC candle rows are numeric OHLCV', [k0.t, k0.o, k0.h, k0.l, k0.c, k0.v].every(Number.isFinite) && k0.h >= k0.l);
+      console.log('      live BTC candles: ' + r.data.candles.length + ' (stale=' + r.data.stale + ', last close ' + r.data.candles[r.data.candles.length - 1].c + ')');
+    }
+    r = await call('GET', '/api/market-candles?symbol=PAXGUSDT');
+    ok('market-candles Gold returns 200 + candles or line', r.status === 200 && r.data.ok === true && r.data.symbol === 'PAXGUSDT' && (r.data.mode === 'candles' || r.data.mode === 'line'));
+    if (r.data.mode === 'candles' && r.data.candles.length) {
+      console.log('      live PAXG candles: ' + r.data.candles.length + ' (stale=' + r.data.stale + ', last close ' + r.data.candles[r.data.candles.length - 1].c + ')');
+    }
+    r = await call('GET', '/api/market-candles?symbol=ETHUSDT');
+    ok('market-candles rejects other symbols', r.status === 400 && r.data.error === 'symbol_invalid');
+    // (c) Gold line fallback: sampled gold prices, never fabricated.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('gold-line', '{"prices":[{"t":1765000000000,"p":3795.15}]}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    const gl = await getGoldLine(getPool());
+    ok('gold line returns sampled prices + a live price', gl.mode === 'line' && Array.isArray(gl.prices) && gl.prices.length >= 1 && gl.price > 0);
+
+    // 26. XP price in EUR + USDT + BTC, never PKR (owner orders
+    // 2026-12-06). Internal PKR math is unchanged; only the displays
+    // changed. The formula itself lives in src/prices.js + the docs —
+    // its currency name never appears on the site.
+    // (a) Pure rate math: 5 units of the peg currency.
+    const rv = xpValuesFromRates({ USD: 0.266667, EUR: 0.24636, PKR: 73.642781 });
+    ok('rate math: 5 units -> 368.21 PKR / 1.3333 USDT / 1.2318 EUR', rv.xpPkr === 368.21 && rv.xpUsdt === 1.3333 && rv.xpEur === 1.2318);
+    ok('rate math: missing rates -> all null (never fake)', xpValuesFromRates({}).xpPkr === null && xpValuesFromRates({ USD: 0.26 }).xpEur === null && xpValuesFromRates(null).xpUsdt === null);
+    ok('BTC value math: 1.3333 USDT / 90000 = 0.00001481 BTC', xpBtcValue(1.3333, 90000) === 0.00001481);
+    ok('BTC value math: no BTC price -> null (never fake)', xpBtcValue(1.3333, null) === null && xpBtcValue(1.3333, 0) === null && xpBtcValue(null, 90000) === null);
+    // (b) BTC price fetch: seeded cache -> 90000, no live call needed.
+    const btc = await getBtcUsd(getPool());
+    ok('BTC price from the seeded cache', btc.btcUsd === 90000 && btc.stale === false);
+    // (c) Served HTML + app.js: the peg currency name and "yuan" appear
+    // nowhere user-visible.
+    const home9 = await (await fetch(base + '/')).text();
+    ok('served HTML never names the peg currency or yuan', !/saudi riyal|riyal|\bsar\b|yuan/i.test(home9));
+    const appJs9 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('app.js never names the peg currency or yuan', !/saudi riyal|riyal|\bsar\b|yuan/i.test(appJs9));
+    // (d) /me reports the wallet value in USDT (the withdrawal currency).
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('xp', '{"xpPkr":368.21,"xpUsdt":1.3333,"xpEur":1.2318}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    r = await call('POST', '/api/owner/create-account', { name: 'Rem Test', email: 'rem@test.local', phone: '03000000007', pin: '2222' }, ownerToken);
+    ok('remaining test account created', r.status === 200);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'rem@test.local', amount: 100, wallet: 'atm', note: 'remaining test' }, ownerToken);
+    ok('remaining test account funded 100 XP', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'rem@test.local', pin: '2222' });
+    const remToken = r.data.token;
+    r = await call('GET', '/api/me', null, remToken);
+    ok('/me reports the wallet value in USDT (100 x 1.3333)', r.status === 200 && r.data.remainingUsdt === 133.33);
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

@@ -12,12 +12,15 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
 
 ## Rules implemented (from the owner's spec)
 
-- **XP token:** 1 XP = 1 yuan (live CNY→PKR rate) + Rs. 25. The site
-  shows only the **live number** ("1 XP = 66.47 PKR") — the formula never
-  appears anywhere on the site. Live price is fetched from
-  open.er-api.com and cached for 1 hour; if the source is unreachable
-  the last saved price is used and flagged stale. The live USD/PKR rate
-  (same source, base USD) is also served as `usdPkr`.
+- **XP token:** 1 XP = 5 Saudi Riyal (live rate from open.er-api.com,
+  SAR base: xpUsd = 5 × rates.USD ≈ $1.33, xpEur = 5 × rates.EUR,
+  xpPkr = 5 × rates.PKR ≈ 368 PKR, internal only). The site shows only
+  the **live numbers** — "1 XP = €1.23 | 1.3333 USDT | 0.00001481 BTC"
+  (EUR + USDT + BTC, never PKR, never the formula). Live price is
+  fetched from open.er-api.com and cached for 1 hour; if the source is
+  unreachable the last saved price is used and flagged stale. The live
+  USD/PKR rate (same source, base USD) is also served as `usdPkr`, and
+  the live BTC price (Binance ticker, CoinGecko fallback) as `btcUsd`.
 - **Root account:** ABC, referral code `EXP-6CV2E3`. Every new
   account must register with a referral code. On verification the
   referrer gets **10 XP** in Cash ("you got 10 referral tokens").
@@ -54,8 +57,9 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
 - **Transfers** account-to-account land in the receiver's **ATM**.
 - **Direct ATM withdrawal** carries a **15 XP fee** (charged on approval).
 - **Trade XP terminal (XP only — no gold, no other coin):** the terminal
-  trades the XP price itself (live XP price in PKR; USD via the live
-  USD/PKR rate). IQ Option-style layout: big candlestick chart on top
+  trades the XP price itself (stored in PKR internally; displayed in
+  USDT — the chart axis, TP/SL inputs and position rows are all USDT).
+  IQ Option-style layout: big candlestick chart on top
   (timeframes 15m / 1h / 1d, candle/line toggle, moving-average overlay,
   current-price line, price + time axes, auto-refresh every 30s),
   amount + direction controls below, open positions list. Tools like
@@ -85,10 +89,16 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   ≤ 4 tries = **5x** stake, 5–6 = **3x**, 7–8 = **2x** (bonus to ATM,
   ledger entry). Lose (no solve in 8) → the stake is lost.
 - **Landing page:** the logged-out home view is a professional landing
-  — motivational hero with a live animated XP candlestick chart and the
+  — a concrete hero ("Trade XP. Earn Profit. Withdraw in USDT.") over a
+  live BTC/Gold trading scene (real Binance 15m klines, toggleable
+  BTC/Gold, real volume bars, HD canvas) with a LIVE XP 24h change
+  arrow next to the price (the arrow follows the real 24h change from
+  GET /api/token-price), live animated Trade XP + Code Breaker previews
+  (labelled previews, login still required to play), and the
   registration form in a card right up front (same `/api/register` flow:
   name, email, PIN, referral code required, channel picker), live stats
-  strip (XP price in PKR and USD, Remaining), "How it works" briefing,
+  strip (1 XP in EUR + USDT + BTC, 24h High/Low in USDT, Remaining in
+  USDT), "How it works" briefing,
   share section (WhatsApp, Facebook, copy-referral-link — shares the
   site), and SEO meta (title, description, keywords, Open Graph +
   Twitter cards, `og-image.png` 1200×630 in the demo palette). Logged-in
@@ -178,7 +188,9 @@ node seed.js --name "ABC" --email you@example.com --pin 1234
 
 Public: `GET /health`, `GET /token-price` (now includes 24h XP stats:
 `xp24hHigh`, `xp24hLow`, `xp24hChangePct`, `xp24hSince`, `xp24hSamples`,
-`xp24hFull`), `GET /xp-candles`, `GET /leaderboard`,
+`xp24hFull`, plus `xpUsdt`, `xpEur`, `xpBtc`, `btcUsd`), `GET /xp-candles`,
+`GET /market-candles?symbol=BTCUSDT|PAXGUSDT` (real Binance 15m klines;
+Gold falls back to a live line from sampled gold prices), `GET /leaderboard`,
 `POST /register`, `POST /verify`, `POST /resend-code`, `POST /login`.
 
 Member (header `Authorization: Bearer <token>`): `GET /me`,

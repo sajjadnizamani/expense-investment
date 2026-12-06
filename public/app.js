@@ -4,6 +4,26 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+  // Price displays are EUR + USDT + BTC only — PKR never appears in a
+  // price display (owner rule, 2026-12-06). EUR 2 decimals, USDT 4,
+  // BTC 8. A missing value shows "—", never a fabricated number.
+  const fmtUsdt4 = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(4));
+  const fmtBtc = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(8));
+  const fmtEur = (n) => (n === null || n === undefined || isNaN(n) ? '—' : '€' + Number(n).toFixed(2));
+  // The one XP price format, used everywhere it is displayed:
+  // "€1.23 | 1.3333 USDT | 0.00001481 BTC".
+  function formatXpPrice(xp) {
+    if (!xp) return '—';
+    return fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC';
+  }
+  // Convert an internal PKR price to a USDT display string (4 decimals).
+  // Used for terminal prices, position rows and chart axes. Returns '—'
+  // when the live USD rate is unavailable.
+  function pkrToUsdt(v) {
+    const rate = state.xp && state.xp.usdPkr;
+    if (v === null || v === undefined || isNaN(v) || !rate) return '—';
+    return fmtUsdt4(v / rate);
+  }
   const state = {
     token: localStorage.getItem('xp_token') || null,
     ownerToken: sessionStorage.getItem('xp_owner_token') || null,
@@ -14,6 +34,9 @@
     usdtAddr: null,
     usdtLoaded: false,
     wheelPick: null,
+    // Hero trading scene: live BTC / Gold market data (Binance klines).
+    market: { BTCUSDT: null, PAXGUSDT: null },
+    heroAsset: 'BTCUSDT',
   };
 
   function msg(text, ok) {
@@ -136,10 +159,13 @@
     try {
       const xp = await api('/api/token-price');
       state.xp = xp;
-      $('xpPriceText').textContent = xp.xpPkr ? ('1 XP = ' + fmt(xp.xpPkr) + ' PKR') : 'XP price unavailable';
+      // Price displays are EUR + USDT + BTC only — PKR never appears
+      // in a price display (owner rule, 2026-12-06). The internal PKR
+      // price stays server-side; the frontend only shows the triple.
+      const triple = formatXpPrice(xp);
+      $('xpPriceText').textContent = (xp.xpUsdt || xp.xpEur || xp.xpBtc) ? ('1 XP = ' + triple) : 'XP price unavailable';
       $('xpPill').classList.toggle('stale', !!xp.stale);
-      $('homeXpPrice').textContent = xp.xpPkr ? fmt(xp.xpPkr) + ' PKR' : '—';
-      $('homeXpUsd').textContent = (xp.xpPkr && xp.usdPkr) ? ('$' + fmt(xp.xpPkr / xp.usdPkr)) : '—';
+      $('homeXpPrice').textContent = triple;
       // 24h market stats (from real sampled prices only). When history is
       // shorter than 24h the change is labelled with its first sample.
       const chg = xp.xp24hChangePct;
@@ -149,8 +175,11 @@
       home24.textContent = chgTxt;
       home24.className = chgCls;
       updateHeroBadge(); // live 24h change badge next to the hero headline
-      $('tXp24hHL').textContent = (xp.xp24hHigh !== null && xp.xp24hHigh !== undefined)
-        ? fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR' : '—';
+      // 24h high / low, converted from the internal PKR stats to USDT.
+      const hlUsdt = (xp.xp24hHigh !== null && xp.xp24hHigh !== undefined && xp.usdPkr)
+        ? fmtUsdt4(xp.xp24hHigh / xp.usdPkr) + ' / ' + fmtUsdt4(xp.xp24hLow / xp.usdPkr) + ' USDT' : '—';
+      $('homeXpUsd').textContent = hlUsdt;
+      $('tXp24hHL').textContent = hlUsdt;
       const t24 = $('tXp24h');
       t24.textContent = chgTxt;
       t24.className = chgCls;
@@ -183,9 +212,10 @@
   }
 
   // USDT (BEP20) payment box: the owner's single saved Bitget deposit
-  // address. Amount to send = XP x live XP price (PKR) / live P2P rate.
-  // The address is fetched once from the public /api/usdt-address
-  // endpoint (a receiving address is meant to be shared) and cached.
+  // address. Amount to send = XP x live XP price (internal PKR value)
+  // / live P2P rate. The address is fetched once from the public
+  // /api/usdt-address endpoint (a receiving address is meant to be
+  // shared) and cached.
   const TXN_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
   // A Binance BEP20 deposit address: 0x + 40 hex characters. The
   // withdrawal destination must be one of these — a TRC20 address cannot
@@ -237,25 +267,51 @@
     // Price is always the live number only — the pricing formula never
     // appears anywhere on the site (owner rule, 2026-12-06).
     let items = '<span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
-    if (state.xp && state.xp.xpPkr) items = '<span>1 XP = <b>Rs ' + fmt(state.xp.xpPkr) + '</b></span>' + items;
-    if (state.xp && state.xp.xpPkr && state.xp.usdPkr) items += '<span>1 XP <b class="g">$' + fmt(state.xp.xpPkr / state.xp.usdPkr) + '</b></span>';
+    if (state.xp && (state.xp.xpUsdt || state.xp.xpEur || state.xp.xpBtc)) {
+      items = '<span>1 XP = <b>' + formatXpPrice(state.xp) + '</b></span>' + items;
+    }
     track.innerHTML = items + items;
   }
 
-  // ---------- XP candlestick chart (terminal) ----------
-  function chartScale(cv, candles, current) {
+  // ---------- canvas helpers: crisp HD rendering + chart scaling ----------
+  // fitCanvas sizes the backing store by devicePixelRatio so candles,
+  // wicks and volume bars stay sharp on phones and desktops, and returns
+  // the context (pre-scaled) plus the CSS-pixel width/height to draw in.
+  function fitCanvas(cv) {
+    const dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth || parseInt(cv.getAttribute('width'), 10) || 600;
+    const h = cv.clientHeight || parseInt(cv.getAttribute('height'), 10) || 200;
+    const bw = Math.max(1, Math.round(w * dpr));
+    const bh = Math.max(1, Math.round(h * dpr));
+    if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+    const ctx = cv.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { ctx, W: w, H: h };
+  }
+  // Price range for a candle list (plus the current price). Returns
+  // { lo, hi } only — the caller supplies the canvas size.
+  function chartScale(candles, current) {
     let lo = Infinity, hi = -Infinity;
     candles.forEach((c) => { lo = Math.min(lo, c.l); hi = Math.max(hi, c.h); });
     if (current) { lo = Math.min(lo, current); hi = Math.max(hi, current); }
     if (!isFinite(lo) || !isFinite(hi)) { lo = 0; hi = 1; }
     const pad = (hi - lo) * 0.12 || 1;
-    return { lo: lo - pad, hi: hi + pad, W: cv.width, H: cv.height };
+    return { lo: lo - pad, hi: hi + pad };
   }
+  // Axis label for an internal PKR price, shown in USDT (4 decimals).
+  // Falls back to the bare number when the live USD rate is unavailable.
+  function axisUsdt(v) {
+    const rate = state.xp && state.xp.usdPkr;
+    return rate ? fmtUsdt4(v / rate) : fmt(v);
+  }
+  // ---------- XP candlestick chart (terminal) ----------
+  // Candles are stored in PKR internally; the axis and the current-price
+  // label are converted to USDT at display time (owner rule, 2026-12-06).
   function drawXpChart(candles, current, cv) {
     cv = cv || $('xpChart');
     if (!cv) return;
-    const ctx = cv.getContext('2d');
-    const { lo, hi, W, H } = chartScale(cv, candles || [], current);
+    const { ctx, W, H } = fitCanvas(cv);
+    const { lo, hi } = chartScale(candles || [], current);
     ctx.clearRect(0, 0, W, H);
     const plotW = W - 58, plotH = H - 26;
     const y = (v) => 6 + (1 - (v - lo) / (hi - lo)) * (plotH - 12);
@@ -267,7 +323,7 @@
       ctx.strokeStyle = '#e3e8ef';
       ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
       ctx.fillStyle = '#5a6b7c';
-      ctx.fillText(fmt(v), plotW + 6, yy + 4);
+      ctx.fillText(axisUsdt(v), plotW + 6, yy + 4);
     }
     if (!candles || candles.length < 2) {
       ctx.fillStyle = '#5a6b7c';
@@ -279,7 +335,7 @@
         ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = '#0b5fff';
-        ctx.fillText('Now ' + fmt(current), plotW + 6, y(current) + 4);
+        ctx.fillText(axisUsdt(current), plotW + 6, y(current) + 4);
       }
       return;
     }
@@ -332,7 +388,7 @@
       ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#0b5fff';
-      ctx.fillText(fmt(current), plotW + 6, y(current) + 4);
+      ctx.fillText(axisUsdt(current), plotW + 6, y(current) + 4);
     }
   }
 
@@ -360,18 +416,49 @@
     b.textContent = c.text;
     b.className = 'change-badge' + (c.cls ? ' ' + c.cls : '');
   }
-  function drawHeroChart(candles) {
+  // ---------- hero trading scene (landing): LIVE BTC + Gold candles ----------
+  // Real Binance klines only (15m, last 100) — never fabricated. BTC and
+  // Gold (PAXGUSDT) are toggleable; both are fetched and refreshed every
+  // ~30s. If a fetch fails the last good candles keep showing (graceful,
+  // never blank, never a crash). If PAXG klines are unavailable the
+  // server falls back to a live gold line from sampled gold-api.com
+  // prices. Lower bars are REAL Binance trading volume.
+  // The arrow top-right is the LIVE XP 24h change (GET /api/token-price)
+  // — it is NOT the BTC/Gold move; its label says "XP" so it cannot be
+  // mistaken for one. Rendered with devicePixelRatio scaling (HD).
+  // 24h change of the shown asset, from its own real candles: first
+  // close inside the last 24h vs the last close. Null when not computable.
+  function heroAssetChange(candles) {
+    if (!candles || candles.length < 2) return null;
+    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+    const win = candles.filter((c) => c.t >= cutoff);
+    if (win.length < 2) return null;
+    const first = win[0].c, last = win[win.length - 1].c;
+    if (!first || first <= 0) return null;
+    return ((last - first) / first) * 100;
+  }
+  // Compact axis price: no thousands separator, whole numbers for large
+  // prices (BTC ~44,623) so labels fit the left margin.
+  function fmtAxis(v) {
+    if (v === null || v === undefined || isNaN(v)) return '—';
+    return v >= 1000 ? String(Math.round(v)) : Number(v).toFixed(2);
+  }
+  function drawHeroChart() {
     const cv = $('heroChart');
     if (!cv) return;
-    const ctx = cv.getContext('2d');
-    const W = cv.width, H = cv.height;
+    const { ctx, W, H } = fitCanvas(cv);
     ctx.clearRect(0, 0, W, H);
-    const price = state.xp && state.xp.xpPkr;
-    const list = (candles || []).slice(-24);
+    const data = state.market[state.heroAsset];
+    const isGold = state.heroAsset === 'PAXGUSDT';
+    const sym = isGold ? 'GOLD' : 'BTC';
+    const pair = isGold ? 'PAXG/USDT' : 'BTC/USDT';
     const plotX0 = 48, plotW = W - plotX0, plotTop = 34, plotBottom = 140, volTop = 148, volBottom = 178;
     const tf = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-    if (list.length >= 2) {
-      const { lo, hi } = chartScale(cv, list, price);
+    const roomy = W >= 480; // narrow phones: shorter labels, no overlap
+    if (data && data.mode === 'candles' && data.candles && data.candles.length >= 2) {
+      const list = data.candles.slice(-48);
+      const price = list[list.length - 1].c;
+      const { lo, hi } = chartScale(list, price);
       const y = (v) => plotTop + (1 - (v - lo) / (hi - lo)) * (plotBottom - plotTop);
       // Gridlines + price labels (left margin).
       ctx.font = '10px sans-serif';
@@ -382,13 +469,13 @@
         ctx.beginPath(); ctx.moveTo(plotX0, yy); ctx.lineTo(W, yy); ctx.stroke();
         ctx.fillStyle = 'rgba(255,255,255,.6)';
         ctx.textAlign = 'right';
-        ctx.fillText(fmt(v), plotX0 - 6, yy + 3);
+        ctx.fillText(fmtAxis(v), plotX0 - 6, yy + 3);
         ctx.textAlign = 'left';
       }
       const bw = plotW / list.length;
-      // Activity bars: how many live prices were sampled in each bucket.
-      let maxN = 1;
-      list.forEach((c) => { maxN = Math.max(maxN, c.n || 1); });
+      // Real Binance volume bars (base-asset volume from the klines).
+      let maxV = 1;
+      list.forEach((c) => { maxV = Math.max(maxV, c.v || 0); });
       list.forEach((c, i) => {
         const x = plotX0 + i * bw + bw / 2;
         const up = c.c >= c.o;
@@ -397,40 +484,77 @@
         ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
         const top = y(Math.max(c.o, c.c)), hgt = Math.max(2, Math.abs(y(c.o) - y(c.c)));
         ctx.fillRect(x - Math.max(2, bw * 0.26), top, Math.max(4, bw * 0.52), hgt);
-        const bh = Math.max(3, ((c.n || 1) / maxN) * (volBottom - volTop));
+        const bh = Math.max(3, ((c.v || 0) / maxV) * (volBottom - volTop));
         ctx.globalAlpha = 0.55;
         ctx.fillRect(x - Math.max(2, bw * 0.26), volBottom - bh, Math.max(4, bw * 0.52), bh);
         ctx.globalAlpha = 1;
       });
       // Live price line.
-      if (price) {
-        ctx.strokeStyle = '#4da3ff';
-        ctx.setLineDash([5, 4]);
-        ctx.beginPath(); ctx.moveTo(plotX0, y(price)); ctx.lineTo(W, y(price)); ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.fillStyle = '#4da3ff';
-        ctx.font = '11px sans-serif';
-        ctx.fillText(fmt(price), plotX0 + 4, y(price) - 4);
-      }
+      ctx.strokeStyle = '#4da3ff';
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(plotX0, y(price)); ctx.lineTo(W, y(price)); ctx.stroke();
+      ctx.setLineDash([]);
+      // Asset label (top-left): symbol + live price + its own 24h change.
+      const chg = heroAssetChange(list);
+      const chgTxt = (roomy && chg !== null) ? '  ' + (chg >= 0 ? '+' : '') + chg.toFixed(2) + '% (24h)' : '';
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(pair + '  ' + fmt(price) + chgTxt, plotX0 + 2, 16);
       // Time axis.
       ctx.fillStyle = 'rgba(255,255,255,.6)';
       ctx.font = '11px sans-serif';
       ctx.fillText(tf(new Date(list[0].t)), plotX0 + 2, H - 6);
       ctx.fillText(tf(new Date(list[list.length - 1].t)), W - 44, H - 6);
-    } else if (price) {
-      ctx.strokeStyle = '#00c853';
-      ctx.lineWidth = 2;
+    } else if (data && data.mode === 'line' && data.prices && data.prices.length >= 2) {
+      // Gold line fallback: live line + area from sampled gold prices.
+      const pts = data.prices.slice(-48);
+      const price = data.price || pts[pts.length - 1].p;
+      const vals = pts.map((p) => p.p);
+      let lo = Math.min.apply(null, vals.concat([price]));
+      let hi = Math.max.apply(null, vals.concat([price]));
+      const pad = (hi - lo) * 0.12 || 1; lo -= pad; hi += pad;
+      const y = (v) => plotTop + (1 - (v - lo) / (hi - lo)) * (plotBottom - plotTop);
+      const x = (i) => plotX0 + (i / (pts.length - 1)) * plotW;
+      ctx.font = '10px sans-serif';
+      for (let i = 0; i <= 3; i++) {
+        const v = lo + ((hi - lo) * i) / 3;
+        const yy = y(v);
+        ctx.strokeStyle = 'rgba(255,255,255,.10)';
+        ctx.beginPath(); ctx.moveTo(plotX0, yy); ctx.lineTo(W, yy); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,.6)';
+        ctx.textAlign = 'right';
+        ctx.fillText(fmtAxis(v), plotX0 - 6, yy + 3);
+        ctx.textAlign = 'left';
+      }
       ctx.beginPath();
-      ctx.moveTo(plotX0, plotBottom);
-      ctx.lineTo(W, plotBottom);
+      pts.forEach((p, i) => { if (i === 0) ctx.moveTo(x(i), y(p.p)); else ctx.lineTo(x(i), y(p.p)); });
+      ctx.strokeStyle = '#f2a900';
+      ctx.lineWidth = 2;
       ctx.stroke();
+      ctx.lineTo(x(pts.length - 1), plotBottom);
+      ctx.lineTo(x(0), plotBottom);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(242,169,0,.12)';
+      ctx.fill();
       ctx.lineWidth = 1;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText('GOLD (XAU/USD)  $' + fmt(price) + '  — live line', plotX0 + 2, 16);
+      ctx.fillStyle = 'rgba(255,255,255,.6)';
+      ctx.font = '11px sans-serif';
+      ctx.fillText(tf(new Date(pts[0].t)), plotX0 + 2, H - 6);
+      ctx.fillText(tf(new Date(pts[pts.length - 1].t)), W - 44, H - 6);
+    } else {
+      // No market data yet (first load or source unreachable): keep the
+      // scene honest — a loading line, never fabricated candles.
       ctx.fillStyle = 'rgba(255,255,255,.75)';
-      ctx.font = '12px sans-serif';
-      ctx.fillText('Live XP price: ' + fmt(price) + ' PKR', plotX0 + 4, plotTop + 12);
+      ctx.font = '13px sans-serif';
+      ctx.fillText('Loading live ' + sym + ' prices…', plotX0 + 2, H / 2);
     }
-    // LIVE 24h change arrow (top-right, above the plot): direction and
-    // colour come from the real 24h change — never a fixed decoration.
+    // LIVE XP 24h change arrow (top-right, above the plot): direction and
+    // colour come from the real 24h XP change (GET /api/token-price) —
+    // never a fixed decoration. Labelled "XP" so it is not read as the
+    // BTC/Gold move.
     const c = heroChange();
     const bob = reducedMotion() ? 0 : Math.sin(heroTick * 0.6) * 3;
     const ax = W - 46, ay = 20 + bob;
@@ -458,10 +582,49 @@
       ctx.fillStyle = col;
       ctx.font = 'bold 13px sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText((up ? '+' : '') + fmt(c.pct) + '%', ax - 30, ay + 5);
+      if (W >= 420) ctx.fillText('XP ' + (up ? '+' : '') + fmt(c.pct) + '%', ax - 30, ay + 5);
       ctx.textAlign = 'left';
     }
     ctx.lineWidth = 1;
+  }
+  // Load live BTC + Gold candles for the hero scene (both symbols, in
+  // parallel). A failed fetch keeps the last good data — never blank,
+  // never a crash. Called on boot and every 30 seconds.
+  async function loadMarketCandles() {
+    for (const sym of ['BTCUSDT', 'PAXGUSDT']) {
+      try {
+        const d = await api('/api/market-candles?symbol=' + sym);
+        if (!d || d.ok === false) continue;
+        const hasData = d.mode === 'candles' ? (d.candles && d.candles.length) : (d.prices && d.prices.length) || d.price;
+        if (hasData || !state.market[sym]) state.market[sym] = d;
+      } catch (e) { /* keep last good data */ }
+    }
+    drawHeroChart();
+    updateMarketNote();
+  }
+  // One-line note under the hero scene: stale data or the gold line
+  // fallback, so the visitor always knows what they are looking at.
+  function updateMarketNote() {
+    const el = $('marketNote');
+    if (!el) return;
+    const d = state.market[state.heroAsset];
+    if (!d) { el.textContent = ''; return; }
+    if (d.mode === 'line') {
+      el.textContent = 'Gold chart is a live line from sampled gold prices (PAXG candles unavailable).';
+    } else if (d.stale) {
+      el.textContent = 'Showing the last saved candles (live source unreachable).';
+    } else {
+      el.textContent = '';
+    }
+  }
+  // BTC / Gold toggle above the hero scene.
+  function setHeroAsset(sym) {
+    state.heroAsset = sym;
+    const btc = $('heroBtcBtn'), gold = $('heroGoldBtn');
+    if (btc) btc.classList.toggle('active', sym === 'BTCUSDT');
+    if (gold) gold.classList.toggle('active', sym === 'PAXGUSDT');
+    drawHeroChart();
+    updateMarketNote();
   }
 
   // ---------- landing game previews ----------
@@ -507,13 +670,18 @@
     }, 2400);
   }
   function startHeroAnim() {
-    drawHeroChart(state.heroCandles);
+    drawHeroChart();
     drawTradePreview();
     startCbPreview();
+    loadMarketCandles(); // live BTC + Gold scene (both symbols)
+    const btc = $('heroBtcBtn'), gold = $('heroGoldBtn');
+    if (btc) btc.addEventListener('click', () => setHeroAsset('BTCUSDT'));
+    if (gold) gold.addEventListener('click', () => setHeroAsset('PAXGUSDT'));
+    setInterval(loadMarketCandles, 30000); // refresh the scene
     if (reducedMotion()) return; // one static frame; no animation
     setInterval(() => {
       heroTick += 1;
-      if (state.heroCandles !== undefined) drawHeroChart(state.heroCandles);
+      drawHeroChart();
       drawTradePreview();
     }, 1200);
   }
@@ -624,11 +792,11 @@
       $('homeAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('homeCash').textContent = fmt(d.account.cashXp) + ' XP';
       $('homeStatus').textContent = d.account.status + (d.account.verified ? ' • Verified' : ' • Not verified');
-      $('homeRemaining').textContent = d.remainingPkr !== null ? fmt(d.remainingPkr) + ' PKR' : '—';
+      $('homeRemaining').textContent = (d.remainingUsdt !== null && d.remainingUsdt !== undefined) ? fmt(d.remainingUsdt) + ' USDT' : '—';
       $('shareRefLine').textContent = 'Your referral code: ' + d.account.referralCode + ' — share it to earn 10 XP per verified referral.';
       $('wAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('wCash').textContent = fmt(d.account.cashXp) + ' XP';
-      $('wRemaining').textContent = d.remainingPkr !== null ? fmt(d.remainingPkr) + ' PKR' : '—';
+      $('wRemaining').textContent = (d.remainingUsdt !== null && d.remainingUsdt !== undefined) ? fmt(d.remainingUsdt) + ' USDT' : '—';
       $('tAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('myRefCode').textContent = d.account.referralCode;
       $('refCount').textContent = d.verifiedReferrals + ' verified';
@@ -843,17 +1011,17 @@
   function updateTradePrices() {
     const xp = state.xp;
     if (!xp) return;
-    $('tXpPrice').textContent = xp.xpPkr ? fmt(xp.xpPkr) + ' PKR' : '—';
-    $('tXpUsd').textContent = (xp.xpPkr && xp.usdPkr) ? ('$' + fmt(xp.xpPkr / xp.usdPkr)) : '—';
+    $('tXpPrice').textContent = formatXpPrice(xp);
+    $('tXpUsd').textContent = xp.xpUsdt ? fmtUsdt4(xp.xpUsdt) + ' USDT' : '—';
     if (state.me) $('tAtm').textContent = fmt(state.me.account.atmXp) + ' XP';
     updatePosPreview();
   }
   function updatePosPreview() {
     const xp = state.xp;
     const margin = parseFloat($('posMargin').value);
-    if (!xp || !xp.xpPkr || !margin || margin <= 0) { $('posPreview').textContent = 'Notional: —'; return; }
-    const notional = margin * xp.xpPkr * state.tradeLev;
-    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' PKR (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmt(xp.xpPkr) + ' PKR)';
+    if (!xp || !xp.xpUsdt || !margin || margin <= 0) { $('posPreview').textContent = 'Notional: —'; return; }
+    const notional = margin * xp.xpUsdt * state.tradeLev;
+    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' USDT (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmtUsdt4(xp.xpUsdt) + ' USDT)';
     $('posOpenBtn').textContent = 'Open ' + state.tradeDir.toUpperCase() + ' ' + state.tradeLev + 'x';
   }
   async function loadXpCandles() {
@@ -862,15 +1030,14 @@
       state.xpCandles = d.candles || [];
       state.heroCandles = state.xpCandles;
       drawXpChart(state.xpCandles, d.currentPricePkr);
-      drawHeroChart(state.xpCandles);
       drawTradePreview();
       $('tNote').textContent = (d.candles && d.candles.length < 2)
-        ? 'Candles are built from the XP price sampled by this server; history is still growing.'
-        : 'Live XP candles from prices sampled by this server.' + (d.stale ? ' (showing last saved values)' : '');
+        ? 'Candles are built from the XP price sampled by this server; history is still growing. Chart prices in USDT.'
+        : 'Live XP candles from prices sampled by this server. Chart prices in USDT.' + (d.stale ? ' (showing last saved values)' : '');
     } catch (e) { /* keep placeholders */ }
   }
-  function loadTerminal() {
-    loadPrices();
+  async function loadTerminal() {
+    await loadPrices(); // first, so the USD rate is set before the chart draws
     loadXpCandles();
     loadPositions();
     stopPosPoll();
@@ -884,8 +1051,8 @@
       $('posList').innerHTML = d.open.length
         ? d.open.map((p) => {
             const pnl = p.pnlXp >= 0 ? '+' + fmt(p.pnlXp) : '−' + fmt(Math.abs(p.pnlXp));
-            return '<div class="pos-row"><div><b>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + fmt(p.entryPricePkr) + ' PKR' +
-              '<br><span class="muted">Now ' + fmt(p.currentPricePkr) + ' PKR • Liq ' + fmt(p.liquidationPricePkr) + ' PKR' + (p.tpPricePkr ? ' • TP ' + fmt(p.tpPricePkr) : '') + (p.slPricePkr ? ' • SL ' + fmt(p.slPricePkr) : '') + '</span></div>' +
+            return '<div class="pos-row"><div><b>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT' +
+              '<br><span class="muted">Now ' + pkrToUsdt(p.currentPricePkr) + ' USDT • Liq ' + pkrToUsdt(p.liquidationPricePkr) + ' USDT' + (p.tpPricePkr ? ' • TP ' + pkrToUsdt(p.tpPricePkr) : '') + (p.slPricePkr ? ' • SL ' + pkrToUsdt(p.slPricePkr) : '') + '</span></div>' +
               '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
           }).join('')
         : '<p class="muted">No open positions.</p>';
@@ -897,7 +1064,7 @@
         } catch (e) { msg(errText(e), false); }
       }));
       $('posHistory').innerHTML = d.closed.length
-        ? d.closed.map((p) => '<li><span>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + fmt(p.entryPricePkr) + ' PKR • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>').join('')
+        ? d.closed.map((p) => '<li><span>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>').join('')
         : '<li class="muted">No trades yet.</li>';
     } catch (e) { /* ignore */ }
   }
@@ -941,6 +1108,12 @@
   setDir('long');
   document.querySelector('.tf-btn[data-chart="candle"]').classList.add('active');
   $('posOpenBtn').addEventListener('click', async () => {
+    // TP / SL are typed in USDT (the chart axis unit); the server stores
+    // prices in PKR internally, so convert at submit time.
+    const rate = state.xp && state.xp.usdPkr;
+    const tpUsdt = parseFloat($('posTp').value);
+    const slUsdt = parseFloat($('posSl').value);
+    if ((tpUsdt || slUsdt) && !rate) { msg('Live price unavailable — try again in a moment.', false); return; }
     try {
       const d = await api('/api/positions/open', {
         method: 'POST',
@@ -949,11 +1122,11 @@
           marginXp: $('posMargin').value,
           leverage: state.tradeLev,
           marginMode: state.tradeMm,
-          tp: $('posTp').value || null,
-          sl: $('posSl').value || null,
+          tp: tpUsdt ? Math.round(tpUsdt * rate * 100) / 100 : null,
+          sl: slUsdt ? Math.round(slUsdt * rate * 100) / 100 : null,
         },
       });
-      msg('Position opened: ' + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + fmt(d.entryPricePkr) + ' PKR.');
+      msg('Position opened: ' + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + pkrToUsdt(d.entryPricePkr) + ' USDT.');
       loadPositions(); loadMe();
     } catch (e) { msg(errText(e), false); }
   });
@@ -1228,7 +1401,10 @@
           '<a href="sms:?body=' + text + '">SMS</a> · <a href="mailto:' + esc(x.email) + '?subject=Expense%20verification%20code&body=' + text + '">Email</a></span></div>';
       }).join('') : '<p class="muted">No pending codes.</p>';
       $('ownerWithdrawals').innerHTML = d.pendingWithdrawals.length ? d.pendingWithdrawals.map((w) => {
-        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP (' + fmt(w.amount_pkr) + ' PKR)</b></div>' +
+        // The owner pays withdrawals in USDT; show the USDT value of the
+        // PKR amount (converted at the live USD rate).
+        const wdUsdt = (state.xp && state.xp.usdPkr) ? fmt(w.amount_pkr / state.xp.usdPkr) + ' USDT' : null;
+        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP' + (wdUsdt ? ' (' + wdUsdt + ')' : '') + '</b></div>' +
           '<div class="btn-row"><button class="btn gold" data-approve-wd="' + w.id + '">Approve &amp; Send — 1 tap</button>' +
           '<button class="btn red" data-reject="' + w.id + '">Reject</button>' +
           '<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-direct="' + w.id + '" style="width:auto"> Direct ATM (15 XP fee)</label></div></div>';

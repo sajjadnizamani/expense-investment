@@ -428,6 +428,9 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 /* Code Breaker demo preview: fixed scripted round, digits in mono */
 .cb-digits { font-family: 'JetBrains Mono', monospace; letter-spacing: 6px; font-weight: 700; font-size: 16px; }
 canvas.hero-chart { width: 100%; height: 200px; display: block; background: #07182b; border-radius: 14px; margin-top: 14px; }
+/* Hero market toggle (BTC / Gold): small pill buttons above the scene */
+.hero-tabs { display: flex; gap: 8px; margin-top: 14px; }
+.hero-tabs .tf-btn { padding: 6px 16px; font-size: 13px; }
 .tf-btn.active {
   background: linear-gradient(135deg, var(--green), var(--teal));
   color: #fff;
