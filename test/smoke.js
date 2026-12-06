@@ -195,7 +195,7 @@ async function main() {
     // 10. Withdrawal (two-step: PIN, then member OTP by email, then owner
     // approves in 1 tap). Wallet address ONLY (no JazzCash/Easypaisa/bank),
     // Cash only, min 30 XP, flat 0.2 XP fee, paid in USD at the live rate.
-    const ALI_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    const ALI_WALLET = '0x5555555555555555555555555555555555555555';
     r = await call('POST', '/api/withdraw', { walletAddress: 'not-a-wallet', amount: 30, pin: '2222' }, aliToken);
     ok('bad wallet address rejected', r.status === 400 && r.data.error === 'wallet_address_invalid');
     r = await call('POST', '/api/withdraw', { walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, aliToken);
@@ -239,7 +239,7 @@ async function main() {
     ok('member sees withdrawal as sent', r.data.withdrawals[0].status === 'sent');
 
     // 10b. Saved wallet addresses + wallet withdrawal (Sara).
-    const SARA_WALLET = '0xAbC1234567890aBcDeF1234567890AbCdEf1234';
+    const SARA_WALLET = '0xAbC1234567890aBcDeF1234567890AbCdEf12345';
     r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: SARA_WALLET, pin: '9999' }, saraToken);
     ok('saving a payout account with wrong PIN rejected', r.status === 401 && r.data.error === 'wrong_pin');
     r = await call('POST', '/api/payout-accounts', { method: 'jazzcash', number: '03009876543', pin: '2222' }, saraToken);
@@ -370,7 +370,7 @@ async function main() {
 
     // 11c. Account status tags (G): unverified -> null; verified 0 balance
     // -> verified; verified + XP -> active; pending withdrawal -> withdraw.
-    const TAG_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    const TAG_WALLET = '0x6666666666666666666666666666666666666666';
     r = await call('POST', '/api/register', {
       name: 'Tag Test', email: 'tag@test.local', phone: '03000000003', pin: '2222',
       referralCode: 'EXP-6CV2E3', channel: 'sms',
@@ -712,7 +712,7 @@ async function main() {
     ok('owner issued 100 XP to fish', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, fishToken);
     ok('fish moves 30 XP to Cash (15 fee)', r.status === 200 && r.data.atmAfter === 55 && r.data.cashAfter === 30);
-    const FISH_WALLET = 'TQaBcDeFgHiJkLmNoPqRsTuVwXyZ123456';
+    const FISH_WALLET = '0x7777777777777777777777777777777777777777';
     r = await call('POST', '/api/withdraw', { walletAddress: FISH_WALLET, amount: 30, pin: '2222' }, fishToken);
     ok('fish withdrawal awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp' && r.data.emailSent === true);
     const fishWdMail = sentEmails.filter((m) => m.to === 'fish@test.local' && m.purpose === 'withdrawal');
@@ -1019,6 +1019,62 @@ async function main() {
     ok('second usdt purchase rejected to clean up', r.status === 200);
     const home5 = await (await fetch(base + '/')).text();
     ok('buy form has the USDT (BEP20) option + box + warning, no hardcoded address', home5.includes('value="usdt"') && home5.includes('id="buyUsdtBox"') && home5.includes('id="buyUsdtCopy"') && home5.includes('id="buyUsdtAmt"') && home5.includes('Send ONLY USDT on the BEP20 network') && !/0x3333333333333333333333333333333333333333/.test(home5));
+    // 21. Buy XP via PKR -> USDT (self-convert): the buyer converts PKR
+    // to USDT himself on Binance/Bitget P2P (his own account, his own
+    // PKR payment — the owner's PKR account and name are never
+    // involved), then sends the USDT to the same single address. Same
+    // purchase/approval path as 'usdt', stored as method 'pkr-usdt'.
+    const pkrUsdtHash = '0x' + 'c'.repeat(64);
+    const pkrUsdtHash2 = '0x' + 'd'.repeat(64);
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'pkr-usdt', receiptRef: 'not-a-hash' }, saraToken);
+    ok('pkr-usdt purchase rejects a non-hash receipt', r.status === 400 && r.data.error === 'txn_hash_invalid');
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: '', bitgetNetwork: '' }, ownerToken);
+    ok('pkr-usdt test starts clean: Bitget address cleared', r.status === 200 && r.data.wallets.bitgetAddress === null);
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'pkr-usdt', receiptRef: pkrUsdtHash }, saraToken);
+    ok('pkr-usdt purchase rejected while no address is saved', r.status === 400 && r.data.error === 'usdt_address_not_set');
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: usdtBitget, bitgetNetwork: 'BEP20 (BNB Smart Chain)' }, ownerToken);
+    ok('pkr-usdt test wallets saved', r.status === 200 && r.data.wallets.bitgetAddress === usdtBitget);
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'pkr-usdt', receiptRef: pkrUsdtHash }, saraToken);
+    ok('pkr-usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 22.88);
+    const pkrUsdtPurId = r.data.purchaseId;
+    const pkrUsdtPur = await pool.query('SELECT * FROM token_purchases WHERE id = $1', [pkrUsdtPurId]);
+    ok('pkr-usdt purchase row stores method + hash + 0 PKR + expected USDT', pkrUsdtPur.rows.length === 1 && pkrUsdtPur.rows[0].method === 'pkr-usdt' && pkrUsdtPur.rows[0].receipt_ref === pkrUsdtHash && Number(pkrUsdtPur.rows[0].amount_pkr) === 0 && Number(pkrUsdtPur.rows[0].amount_usdt) === 22.88);
+    const saraAtmBefore2 = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
+    r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pkrUsdtPurId, approve: true }, ownerToken);
+    ok('pkr-usdt purchase approved', r.status === 200);
+    const saraAtmAfter2 = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
+    ok('pkr-usdt approval issues XP to ATM', Math.round((Number(saraAtmAfter2) - Number(saraAtmBefore2)) * 100) / 100 === 100);
+    r = await call('POST', '/api/token-purchase', { amountXp: 50, amountPkr: 0, method: 'pkr-usdt', receiptRef: pkrUsdtHash2 }, saraToken);
+    ok('second pkr-usdt purchase created for the owner list', r.status === 200 && !!r.data.purchaseId);
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const pendPkrUsdt = (r.data.pendingPurchases || []).find((p) => p.receipt_ref === pkrUsdtHash2);
+    ok('owner overview lists the pkr-usdt purchase distinctly with hash + expected USDT', r.status === 200 && !!pendPkrUsdt && pendPkrUsdt.method === 'pkr-usdt' && Number(pendPkrUsdt.amount_usdt) === 11.44);
+    r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pendPkrUsdt.id, approve: false }, ownerToken);
+    ok('second pkr-usdt purchase rejected to clean up', r.status === 200);
+    const home6 = await (await fetch(base + '/')).text();
+    ok('buy form has the PKR -> USDT self-convert option + Urdu guide + verified Binance P2P link, no Bitget P2P link', home6.includes('value="pkr-usdt"') && home6.includes('id="buyPkrUsdtBox"') && home6.includes('APNA account banayein') && home6.includes('P2P → Buy USDT') && home6.includes('https://p2p.binance.com/en/trade/buy/USDT?fiat=PKR') && !home6.includes('bitget.com/p2p'));
+    // 22. Withdrawals go to the member's Binance account (BEP20): the
+    // screen says so, the destination field is labelled as the Binance
+    // BEP20 deposit address with the copy-from-Binance helper, and the
+    // address must be a valid EVM address (0x + 40 hex) — a TRC20
+    // address cannot receive USDT on BEP20, so it is rejected rather
+    // than risking lost funds. Nothing else about withdrawals changes.
+    const wdEvm = '0x8888888888888888888888888888888888888888';
+    const wdTrc = 'T' + '9'.repeat(33);
+    ok('withdraw screen says the payout goes to the member Binance account, labels the BEP20 field + helper', home6.includes('Your withdrawal will be sent to your Binance account in USDT.') && home6.includes('Your Binance USDT deposit address (BEP20 network)') && home6.includes('Binance app → Deposit → USDT → Network BEP20 → copy the address.'));
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: wdTrc, pin: '4444' }, saraToken);
+    ok('payout account rejects a TRC20 address (BEP20 only)', r.status === 400 && r.data.error === 'wallet_address_invalid');
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: '0x123', pin: '4444' }, saraToken);
+    ok('payout account rejects a short 0x address', r.status === 400 && r.data.error === 'wallet_address_invalid');
+    r = await call('POST', '/api/payout-accounts', { method: 'wallet', number: wdEvm, pin: '4444' }, saraToken);
+    ok('payout account accepts a valid BEP20 address', r.status === 200 && !!r.data.payoutAccount);
+    const wdPaId = r.data.payoutAccount.id;
+    // Fish never changed his PIN, so no 24h lock applies — the address
+    // check (which runs before the Cash check) is what must reject this.
+    r = await call('POST', '/api/withdraw', { walletAddress: wdTrc, amount: 30, pin: '2222' }, fishToken);
+    ok('withdraw rejects a TRC20 address (BEP20 only)', r.status === 400 && r.data.error === 'wallet_address_invalid');
+    r = await call('DELETE', '/api/payout-accounts/' + wdPaId, null, saraToken);
+    ok('BEP20 payout account deleted to clean up', r.status === 200);
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

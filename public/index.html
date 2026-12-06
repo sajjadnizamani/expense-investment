@@ -253,7 +253,7 @@
         <input id="sendPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn teal" id="sendBtn">Send XP</button>
         <h3 style="margin-top:20px">Buy XP</h3>
-        <p class="muted">Pay by JazzCash / Easypaisa / bank, or send USDT (BEP20) to the address below, then submit your receipt reference. XP is issued to your ATM after the owner verifies the payment.</p>
+        <p class="muted">Pay by JazzCash / Easypaisa / bank, or send USDT (BEP20) to the address below, or convert PKR to USDT yourself on Binance/Bitget P2P and then send the USDT — then submit your receipt reference. XP is issued to your ATM after the owner verifies the payment.</p>
         <label>Amount (XP, min 10)</label>
         <input id="buyAmount" type="number" min="10" step="1" placeholder="100">
         <label id="buyPkrLabel">Amount paid (PKR)</label>
@@ -265,6 +265,7 @@
           <option value="easypaisa">Easypaisa</option>
           <option value="bank">Bank</option>
           <option value="usdt">USDT (BEP20)</option>
+          <option value="pkr-usdt">PKR → USDT (khud convert karein)</option>
         </select>
         <div id="buyUsdtBox" hidden style="margin-top:10px">
           <div class="kv"><span>Send USDT to (BEP20)</span><b id="buyUsdtAddr" style="word-break:break-all">—</b></div>
@@ -272,6 +273,15 @@
           <div class="kv"><span>You send</span><b id="buyUsdtAmt">—</b></div>
           <p class="muted" style="margin:6px 0">Send ONLY USDT on the BEP20 network to this address — any other coin or network may lose your funds.</p>
           <button class="btn ghost" id="buyUsdtCopy" type="button">Copy address</button>
+        </div>
+        <div id="buyPkrUsdtBox" hidden style="margin-top:10px">
+          <p style="margin:4px 0"><b>PKR se USDT khud convert karein:</b></p>
+          <p class="muted" style="margin:4px 0">Step 1: Binance ya Bitget par APNA account banayein aur CNIC se verification mukammal karein.</p>
+          <p class="muted" style="margin:4px 0">Step 2: P2P → Buy USDT → PKR select karein → JazzCash / Easypaisa / bank se payment karein. USDT aap ke apne wallet mein aayega.</p>
+          <p class="muted" style="margin:4px 0">Step 3: USDT milne par use BEP20 network par oopar diye gaye address par bhej dein.</p>
+          <p class="muted" style="margin:4px 0">Step 4: Transaction hash neeche likhein aur submit karein — owner verify kar ke XP issue karega.</p>
+          <p class="muted" style="margin:6px 0">Safety: payment hamesha APNE naam wale account se karein. Payment note mein "crypto" ya "USDT" na likhein. Pehli dafa chhoti amount se test karein.</p>
+          <p style="margin:6px 0"><a href="https://p2p.binance.com/en/trade/buy/USDT?fiat=PKR" target="_blank" rel="noopener">Binance P2P kholein — USDT khareedein (PKR)</a></p>
         </div>
         <label id="buyReceiptLabel">Receipt / transaction reference</label>
         <input id="buyReceipt" type="text" placeholder="Trx ID or receipt no.">
@@ -418,10 +428,12 @@
         <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg></div>
         <h2>Withdraw</h2>
         <p class="muted">Withdraw is always from Cash, minimum 30 XP. Payout goes to your USDT / dollar wallet address at the live dollar rate. Fee: <b>0.2 XP</b> per withdrawal. Direct ATM withdrawal carries a $15 fee.</p>
+        <p>Your withdrawal will be sent to your Binance account in USDT.</p>
         <label>Saved wallet address</label>
         <select id="wdSaved"><option value="">Use a new wallet address below</option></select>
-        <label>Wallet address (USDT / dollar wallet)</label>
-        <input id="wdNumber" type="text" placeholder="Wallet address (e.g. T… or 0x…)">
+        <label>Your Binance USDT deposit address (BEP20 network)</label>
+        <input id="wdNumber" type="text" placeholder="0x… (40 characters)">
+        <p class="muted" style="margin-top:4px">Binance app → Deposit → USDT → Network BEP20 → copy the address.</p>
         <label>Amount (XP, min 30)</label>
         <input id="wdAmount" type="number" min="30" step="1" placeholder="30">
         <p class="muted">Fee: 0.2 XP — you are paid the dollar value of the net XP.</p>
@@ -436,8 +448,9 @@
         </div>
         <h3 style="margin-top:20px">Save a wallet address</h3>
         <p class="muted">Saving an address needs your PIN — that confirms this is your address.</p>
-        <label>Wallet address (USDT / dollar wallet)</label>
-        <input id="paNumber" type="text" placeholder="Wallet address (e.g. T… or 0x…)">
+        <label>Your Binance USDT deposit address (BEP20 network)</label>
+        <input id="paNumber" type="text" placeholder="0x… (40 characters)">
+        <p class="muted" style="margin-top:4px">Binance app → Deposit → USDT → Network BEP20 → copy the address.</p>
         <label>Your PIN</label>
         <input id="paPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn teal" id="paBtn">Save payout account</button>

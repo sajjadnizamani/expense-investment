@@ -70,7 +70,7 @@
         withdraw_locked: 'Withdrawals are locked for 24 hours after a PIN change.',
         payout_account_not_found: 'That saved payout account was not found.',
         payout_account_required: 'Pick a saved wallet address or enter one.',
-        wallet_address_invalid: 'Enter a valid wallet address.',
+        wallet_address_invalid: 'Enter a valid Binance BEP20 address (0x… 40 characters).',
         no_pending_withdrawal: 'No withdrawal is waiting for a code.',
         method_invalid: 'Pick a valid payout method.',
         pin_unchanged: 'The new PIN must be different from the current PIN.',
@@ -186,6 +186,10 @@
   // The address is fetched once from the public /api/usdt-address
   // endpoint (a receiving address is meant to be shared) and cached.
   const TXN_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+  // A Binance BEP20 deposit address: 0x + 40 hex characters. The
+  // withdrawal destination must be one of these — a TRC20 address cannot
+  // receive USDT on BEP20.
+  const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
   async function loadUsdtAddress() {
     if (state.usdtLoaded) return state.usdtAddr;
     try {
@@ -197,8 +201,12 @@
   async function updateBuyUsdtBox() {
     const box = $('buyUsdtBox');
     if (!box) return;
-    const isUsdt = $('buyMethod').value === 'usdt';
+    // The PKR -> USDT (self-convert) method shares the USDT box (same
+    // address, same amount, same warning) and adds its own step guide.
+    const m = $('buyMethod').value;
+    const isUsdt = m === 'usdt' || m === 'pkr-usdt';
     box.hidden = !isUsdt;
+    $('buyPkrUsdtBox').hidden = m !== 'pkr-usdt';
     $('buyPkrLabel').hidden = isUsdt;
     $('buyPkr').hidden = isUsdt;
     $('buyUsdtEq').hidden = isUsdt;
@@ -674,12 +682,15 @@
   $('buyBtn').addEventListener('click', async () => {
     try {
       const method = $('buyMethod').value;
-      if (method === 'usdt') {
+      const isUsdtLike = method === 'usdt' || method === 'pkr-usdt';
+      if (isUsdtLike) {
         if (!state.usdtAddr || !state.usdtAddr.address) { msg(errText({ error: 'usdt_address_not_set' }), false); return; }
         if (!TXN_HASH_RE.test($('buyReceipt').value.trim())) { msg(errText({ error: 'txn_hash_invalid' }), false); return; }
       }
-      const d = await api('/api/token-purchase', { method: 'POST', body: { amountXp: $('buyAmount').value, amountPkr: method === 'usdt' ? 0 : $('buyPkr').value, method, receiptRef: $('buyReceipt').value } });
-      msg(method === 'usdt' && d.usdtAmount
+      const d = await api('/api/token-purchase', { method: 'POST', body: { amountXp: $('buyAmount').value, amountPkr: isUsdtLike ? 0 : $('buyPkr').value, method, receiptRef: $('buyReceipt').value } });
+      msg(method === 'pkr-usdt' && d.usdtAmount
+        ? 'Purchase submitted — pehle Binance/Bitget P2P se USDT khareedein, phir $' + fmt(d.usdtAmount) + ' USDT oopar wale address par BEP20 se bhej dein. Owner BscScan par verify kar ke XP issue karega.'
+        : method === 'usdt' && d.usdtAmount
         ? 'Purchase submitted — send $' + fmt(d.usdtAmount) + ' USDT to the address above, then the owner verifies it on BscScan. XP is issued to your ATM after verification.'
         : 'Purchase submitted. XP is issued to your ATM after the owner verifies the payment.');
     } catch (e) { msg(errText(e), false); }
@@ -925,6 +936,7 @@
   });
   $('paBtn').addEventListener('click', async () => {
     try {
+      if (!EVM_ADDR_RE.test($('paNumber').value.trim())) { msg(errText({ error: 'wallet_address_invalid' }), false); return; }
       await api('/api/payout-accounts', { method: 'POST', body: { method: 'wallet', number: $('paNumber').value, pin: $('paPin').value } });
       msg('Wallet address saved.');
       $('paNumber').value = ''; $('paPin').value = '';
@@ -936,7 +948,10 @@
       const body = { amount: $('wdAmount').value, pin: $('wdPin').value };
       const savedId = $('wdSaved').value;
       if (savedId) body.payoutAccountId = savedId;
-      else body.walletAddress = $('wdNumber').value;
+      else {
+        if (!EVM_ADDR_RE.test($('wdNumber').value.trim())) { msg(errText({ error: 'wallet_address_invalid' }), false); return; }
+        body.walletAddress = $('wdNumber').value;
+      }
       const d = await api('/api/withdraw', { method: 'POST', body });
       if (d.status === 'awaiting_member_otp') {
         $('wdOtpBox').style.display = 'block';
@@ -1101,11 +1116,13 @@
         });
       });
       $('ownerPurchases').innerHTML = d.pendingPurchases.length ? d.pendingPurchases.map((p) => {
-        // USDT purchases: the receipt is a BscScan transaction hash —
-        // link it so the owner can verify the real transfer (and compare
-        // it with the expected USDT amount) before approving.
-        const methodLabel = p.method === 'usdt' ? 'USDT (BEP20)' : p.method;
-        const refHtml = (p.method === 'usdt' && p.receipt_ref)
+        // USDT purchases (direct or PKR -> USDT self-convert): the receipt
+        // is a BscScan transaction hash — link it so the owner can verify
+        // the real transfer (and compare it with the expected USDT
+        // amount) before approving. The self-convert purchase is shown
+        // distinctly from a direct USDT one.
+        const methodLabel = p.method === 'usdt' ? 'USDT (BEP20)' : p.method === 'pkr-usdt' ? 'PKR → USDT (self-convert)' : p.method;
+        const refHtml = ((p.method === 'usdt' || p.method === 'pkr-usdt') && p.receipt_ref)
           ? '<a href="https://bscscan.com/tx/' + esc(p.receipt_ref) + '" target="_blank" rel="noopener">Verify on BscScan</a>' + (p.amount_usdt ? ' • expected $' + fmt(p.amount_usdt) + ' USDT' : '')
           : esc(p.receipt_ref || '');
         return '<div class="kv"><span><b>' + esc(p.name) + '</b> • ' + fmt(p.amount_xp) + ' XP • ' + esc(methodLabel) + ' • ' + refHtml + '</span>' +

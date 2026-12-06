@@ -242,6 +242,23 @@ it returns nothing else owner-related, and nulls when unset).
   approving. No PKR changes hands on a USDT purchase, so its PKR amount
   is stored as 0 and it does not count in "today's PKR received".
   PKR methods (JazzCash / Easypaisa / bank) are unchanged.
+- **Buy XP via PKR → USDT (self-convert).** A buyer with only PKR can
+  convert it himself: the Buy XP form shows a short Urdu step guide
+  (make his own Binance/Bitget account, verify with CNIC, buy USDT on
+  P2P with JazzCash/Easypaisa/bank, send the USDT on BEP20 to the same
+  single deposit address, submit the transaction hash) plus a link to
+  Binance P2P. It follows the exact same purchase/approval path as
+  'usdt' and is stored as method 'pkr-usdt' (PKR amount 0). The owner's
+  PKR account and name are never involved. No Bitget P2P link is shown
+  (every Bitget P2P URL checked returned 404).
+- **Withdrawals go to the member's Binance account (BEP20).** The
+  withdrawal screen says so, and the destination field is labelled
+  "Your Binance USDT deposit address (BEP20 network)" with the helper
+  "Binance app → Deposit → USDT → Network BEP20 → copy the address."
+  The address must be a valid EVM address (0x + 40 hex) — server- and
+  client-side; a TRC20 address is rejected because it cannot receive
+  USDT on BEP20. Cash-only, min 30 XP, 0.2 XP fee, member OTP and
+  owner approval are unchanged.
 - **Email OTP (free, Gmail SMTP).** Registration codes (channel
   'email') and withdrawal member OTPs are emailed automatically when
   `SMTP_USER` + `SMTP_PASS` (a Gmail app password) are set in the host

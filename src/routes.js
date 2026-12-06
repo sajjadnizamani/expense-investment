@@ -19,8 +19,8 @@ const mailer = require('./mailer');
 const PIN_RE = /^\d{4,8}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PIN_TRIES = 5;
-// Withdrawals pay out ONLY to a standard wallet address (USDT / dollar
-// wallet) — no JazzCash / Easypaisa / SadaPay / bank any more (changed
+// Withdrawals pay out ONLY to the member's Binance USDT deposit address
+// on BEP20 — no JazzCash / Easypaisa / SadaPay / bank any more (changed
 // 2026-12-06). Buy XP purchases accept JazzCash / Easypaisa / bank, plus
 // USDT (BEP20) sent to the owner's single saved Bitget deposit address.
 const WITHDRAW_METHODS = ['wallet'];
@@ -29,13 +29,11 @@ const WITHDRAW_METHODS = ['wallet'];
 // for a USDT purchase — the owner verifies it on BscScan before approving.
 const TXN_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
-// A wallet address: TRC20 (T + 33 chars), ERC20 (0x + 40 hex) or any
-// 26-64 character alphanumeric address. Loose on purpose — it only has
-// to catch typos, not validate a specific chain.
-function isWalletAddress(addr) {
-  const clean = String(addr || '').trim().replace(/^0x/i, '');
-  return /^[A-Za-z0-9]{26,64}$/.test(clean);
-}
+// A Binance BEP20 deposit address: 0x + 40 hex characters. Same strict
+// format as the owner wallet addresses — a TRC20 (T…) address cannot
+// receive USDT on BEP20, so anything else is rejected rather than
+// risking lost funds.
+const EVM_ADDR_RE = /^0x[0-9a-fA-F]{40}$/;
 
 // Email a verification code when the member chose the email channel.
 // Never throws and never blocks the caller: if SMTP is not configured
@@ -522,7 +520,7 @@ function router() {
     const method = String(req.body.method || '').toLowerCase();
     const number = String(req.body.number || '').trim();
     if (!WITHDRAW_METHODS.includes(method)) return bad(res, 400, 'method_invalid');
-    if (!isWalletAddress(number)) return bad(res, 400, 'wallet_address_invalid');
+    if (!EVM_ADDR_RE.test(number)) return bad(res, 400, 'wallet_address_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       const pinCheck = await checkMoneyPin(pool, req, a);
@@ -651,20 +649,24 @@ function router() {
   // ---------- token purchase (receipt -> owner approves -> XP issued) ----------
   r.post('/token-purchase', needMember, async (req, res) => {
     const amountXp = Math.floor(num(req.body.amountXp));
-    const method = ['jazzcash', 'easypaisa', 'bank', 'usdt'].includes(req.body.method) ? req.body.method : 'jazzcash';
+    const method = ['jazzcash', 'easypaisa', 'bank', 'usdt', 'pkr-usdt'].includes(req.body.method) ? req.body.method : 'jazzcash';
     const receiptRef = String(req.body.receiptRef || '').trim().slice(0, 120);
     if (!amountXp || amountXp < 10) return bad(res, 400, 'min_10_xp');
-    // USDT (BEP20) purchases: the receipt is the BscScan transaction hash
-    // of the USDT sent to the owner's single saved Bitget address. The
-    // owner verifies the hash on BscScan before approving — XP is issued
-    // only after approval, exactly like the PKR methods.
-    if (method === 'usdt' && !TXN_HASH_RE.test(receiptRef)) return bad(res, 400, 'txn_hash_invalid');
+    // USDT (BEP20) and PKR -> USDT (self-convert) purchases: the receipt
+    // is the BscScan transaction hash of the USDT sent to the owner's
+    // single saved Bitget address. In the self-convert flow the buyer
+    // first buys USDT with PKR on Binance/Bitget P2P himself (his own
+    // account, his own PKR payment — the owner's PKR account and name
+    // are never involved), then sends the USDT to the same address.
+    // The owner verifies the hash on BscScan before approving — XP is
+    // issued only after approval, exactly like the PKR methods.
+    if ((method === 'usdt' || method === 'pkr-usdt') && !TXN_HASH_RE.test(receiptRef)) return bad(res, 400, 'txn_hash_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
       let amountPkr = round2(num(req.body.amountPkr));
       let amountUsdt = null;
-      if (method === 'usdt') {
+      if (method === 'usdt' || method === 'pkr-usdt') {
         const w = await pool.query(
           "SELECT value FROM owner_settings WHERE key = 'bitget_address'"
         );
@@ -1124,7 +1126,7 @@ function router() {
         if (!pa.rows.length) return bad(res, 400, 'payout_account_not_found');
         walletAddress = pa.rows[0].number;
       }
-      if (!isWalletAddress(walletAddress)) return bad(res, 400, 'wallet_address_invalid');
+      if (!EVM_ADDR_RE.test(walletAddress)) return bad(res, 400, 'wallet_address_invalid');
       const hold = await pendingWithdrawHold(pool, a.id);
       if (num(a.cash_xp) < amount + hold) return bad(res, 400, 'insufficient_cash');
       const xp = await getXpPrice(pool);
