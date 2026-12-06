@@ -1158,7 +1158,21 @@
       $('lbTraders').innerHTML = d.traders.length
         ? d.traders.map((x) => '<li><span><span class="lb-rank' + (x.rank <= 3 ? ' top' + x.rank : '') + '">' + x.rank + '</span>' + esc(x.name) + '</span><b>' + fmt(x.volumeXp) + ' XP</b></li>').join('')
         : '<li class="muted">No trades yet.</li>';
+      enableLbCredits($('lbReferrers'));
+      enableLbCredits($('lbTraders'));
     } catch (e) { /* keep placeholders */ }
+  }
+  // Film-credits scroll: duplicate the rows once and animate the list upward
+  // in a seamless loop (translateY -50% = exactly one set). Only when there
+  // are enough rows; short lists stay static. Speed is steady (~12px/s).
+  function enableLbCredits(ul) {
+    if (!ul) return;
+    ul.classList.remove('lb-anim');
+    ul.style.animationDuration = '';
+    if (ul.querySelectorAll('li').length <= 3) return;
+    ul.innerHTML += ul.innerHTML;
+    ul.style.animationDuration = Math.max(8, (ul.scrollHeight / 2) / 12) + 's';
+    ul.classList.add('lb-anim');
   }
 
   // ---------- wallet ----------

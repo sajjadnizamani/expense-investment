@@ -556,6 +556,29 @@ canvas.spark { width: 96px; height: 32px; display: block; }
 .lb-rank.top1 { background: var(--gold-soft); color: var(--gold-d); }
 .lb-rank.top2 { background: var(--green-soft); color: var(--green-d); }
 .lb-rank.top3 { background: #e6f4ff; color: #005a9e; }
+/* Leaderboard compact display (owner order 6 Dec 2026): same entries, smaller cards. */
+.lb-head h3 { font-size: 20px; }
+.lb-head p.muted { margin-bottom: 0; }
+.lb-compact { gap: 10px; }
+.lb-compact .card { padding: 14px 16px; }
+.lb-compact .card h3 { font-size: 16px; margin-bottom: 4px; }
+.lb-compact .card p.muted { font-size: 13px; margin: 0 0 4px; }
+.lb-compact .ic { width: 36px; height: 36px; border-radius: 12px; margin-bottom: 8px; }
+.lb-compact .ic svg { width: 20px; height: 20px; }
+.lb-compact .list { margin: 4px 0; }
+.lb-compact .list li { padding: 5px 4px; font-size: 13.5px; }
+.lb-compact .lb-rank { width: 20px; height: 20px; font-size: 11px; margin-right: 6px; }
+/* Leaderboard film-credits scroll (owner order 6 Dec 2026): the lists scroll
+   upward continuously like movie end credits, looping seamlessly. The rows
+   are duplicated once by JS so translateY(-50%) lands exactly on one set. */
+.lb-scroll { height: 140px; overflow: hidden; }
+.lb-scroll ul.lb-anim { animation: lb-credits 18s linear infinite; }
+.lb-scroll:hover ul.lb-anim { animation-play-state: paused; }
+@keyframes lb-credits { from { transform: translateY(0); } to { transform: translateY(-50%); } }
+@media (prefers-reduced-motion: reduce) {
+  .lb-scroll { height: auto; overflow: visible; }
+  .lb-scroll ul.lb-anim { animation: none; }
+}
 /* hero CTA row: live 24h change badge + Start earning button */
 .hero-cta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
 .hero-cta .btn { margin-top: 0; }
