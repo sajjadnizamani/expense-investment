@@ -522,6 +522,11 @@
         <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
         <h2>Lucky Wheel</h2>
         <p class="muted">Pick a number 0–9. If the pin lands on your number, your bet becomes <b>10x</b>. Otherwise the bet is lost. Minimum bet 10 XP. Bets come from your Game balance — transfer XP there first.</p>
+        <div class="wheel-game" id="wheelGame" aria-hidden="true">
+          <div class="wheel-disc" id="wheelGameDisc"></div>
+          <div class="wp-hub">10×</div>
+          <div class="wp-pin"></div>
+        </div>
         <div class="wheel-grid" id="wheelGrid"></div>
         <label>Bet (XP, min 10)</label>
         <input id="wheelBet" type="number" min="10" step="1" placeholder="10">

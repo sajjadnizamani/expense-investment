@@ -2199,6 +2199,57 @@ async function main() {
     const paxgReal = r.status === 200 && ((paxg.mode === 'candles' && Array.isArray(paxg.candles) && paxg.candles.length >= 2 && paxg.candles[paxg.candles.length - 1].c > 3000 && (paxg.candles[paxg.candles.length - 1].v || 0) > 0) || (paxg.mode === 'line' && Array.isArray(paxg.prices) && paxg.prices.length >= 1 && paxg.prices[paxg.prices.length - 1].p > 3000));
     ok('PAXG candles endpoint returns real gold data (Binance klines or live line)', paxgReal);
 
+    // 44. Real Lucky Wheel game view has a VISIBLE SPINNING wheel (owner
+    // order 2026-12-07 — screenshot proof): the Lucky Wheel tab had only
+    // number buttons 0–9, a bet input and a Spin button — no wheel at
+    // all. The front-page/dashboard PREVIEW wheels existed, but the real
+    // game showed nothing spinning. Fix: the same disc (gold border, red
+    // pin, 10x hub, numbers 0–9) now sits in the game view, visible the
+    // moment the tab opens, and spins to the SERVER's result number.
+    const home21 = await (await fetch(base + '/')).text();
+    const viewWheelAt = home21.indexOf('id="view-wheel"');
+    ok('game view contains the wheel disc before the number grid', viewWheelAt >= 0 && home21.indexOf('id="wheelGame"') > viewWheelAt && home21.indexOf('id="wheelGameDisc"') > viewWheelAt && home21.indexOf('id="wheelGame"') < home21.indexOf('id="wheelGrid"'));
+    ok('game wheel has the same look (10x hub + red pin)', home21.includes('id="wheelGameDisc"') && home21.includes('<div class="wp-hub">10×</div>') && home21.includes('<div class="wp-pin"></div>'));
+    const appJs21 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('shared wheel helpers exist (one disc builder + one angle computer)', appJs21.includes('function buildWheelDisc(disc)') && appJs21.includes('function wheelNextAngle(n, currentAngle, extraTurns)') && appJs21.includes('function markWheelLanded(disc, n)'));
+    ok('game disc is built at load so the wheel is visible on tab open', appJs21.includes("buildWheelDisc($('wheelGameDisc'))"));
+    ok('spin spins the game wheel to the SERVER result number', appJs21.includes('spinGameWheelTo(d.result)') && appJs21.includes('function spinGameWheelTo(n)') && appJs21.includes("wheelNextAngle(n, wheelGameAngle, 2)"));
+    ok('spin button locks during a spin and the result shows when the pin lands', appJs21.includes('wheelSpinning = true') && appJs21.includes("$('spinBtn').disabled = true") && appJs21.includes('setTimeout(settle, 1450)'));
+    ok('reduced motion snaps the wheel to the result with no animation', appJs21.includes("disc.style.transition = 'none'") && appJs21.includes('if (reducedMotion()) settle();'));
+    ok('demo preview still spins only its own discs (never the game wheel)', appJs21.includes("document.querySelectorAll('.wheel-preview .wheel-disc')") && !appJs21.includes("'.wheel-game .wheel-disc'") && appJs21.includes('WHEEL_PREVIEW_SEQ'));
+    ok('wheel API is still called exactly once (the spin handler)', appJs21.split("'/api/wheel'").length - 1 === 1);
+    const stylesCss21 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('game wheel shares the preview wheel styles', stylesCss21.includes('.wheel-game .wheel-disc') && stylesCss21.includes('.wheel-game .wp-num') && stylesCss21.includes('.wheel-game .wp-pin') && stylesCss21.includes('.wheel-game .wp-hub'));
+
+    // 45. Trade XP terminal chart actually DISPLAYS (owner order
+    // 2026-12-07 — "Isi tarah trade chart bhi"): the terminal had a
+    // chart canvas and a draw path, but the owner saw no chart. Root
+    // causes found by reproducing the real flow in a DOM harness:
+    // (a) the BTC market button threw — updateTradePrices sliced the
+    // /api/market-candles RESPONSE OBJECT as if it were the candle
+    // array, so the chart never switched and the 30s refresh died;
+    // (b) the boot painted the flat XP line (51 candles, 2 distinct
+    // closes) onto the terminal canvas, so a slow/failed Gold load
+    // left the user staring at a flat line; (c) the candle loaders
+    // swallowed fetch failures and never drew, and loadTerminal waited
+    // for the live price fetch before drawing anything. Fixes: the
+    // BTC branch reads the response object's candles, the terminal
+    // draws from the boot-cached candles the moment the tab opens,
+    // the loaders always draw (live price line + honest note when the
+    // fetch fails), and the XP line is painted only when XP is the
+    // active market.
+    const viewTradingAt = home21.indexOf('id="view-trading"');
+    ok('trading view contains the terminal chart canvas', viewTradingAt >= 0 && home21.indexOf('id="xpChart"') > viewTradingAt);
+    ok('terminal chart draws the moment the tab opens, from cached candles', appJs21.includes('drawTerminalChart();\n    loadTerminalChart();\n    await loadPrices();'));
+    ok('BTC market switch reads the response object candles (no list.slice throw)', appJs21.includes("const d = state.market && state.market.BTCUSDT;") && appJs21.includes('d.candles.slice(-96)') && !appJs21.includes('const list = (state.market && state.market.BTCUSDT) || [];'));
+    ok('BTC loader reads the response object like the Gold loader', appJs21.includes("if (d0 && d0.mode === 'candles' && d0.candles && d0.candles.length) list = d0.candles;"));
+    ok('candle loaders always draw, even when the fetch fails', (appJs21.split('// Always draw — even when the fetch failed').length - 1) === 2);
+    ok('boot does not paint the flat XP line onto the terminal canvas', appJs21.includes("if (state.tradeMarket === 'xp') drawXpChart(state.xpCandles, d.currentPricePkr);"));
+    r = await call('GET', '/api/market-candles?symbol=BTCUSDT');
+    const btcSw = r.data;
+    const btcReal = r.status === 200 && btcSw.mode === 'candles' && Array.isArray(btcSw.candles) && btcSw.candles.length >= 2 && btcSw.candles[btcSw.candles.length - 1].c > 10000 && (btcSw.candles[btcSw.candles.length - 1].v || 0) > 0;
+    ok('BTC candles endpoint returns real BTC data for the market switch', btcReal);
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

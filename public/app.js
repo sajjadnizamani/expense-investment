@@ -796,6 +796,35 @@
       renderCbPreview();
     }, 2400);
   }
+  // Shared wheel helpers: one disc builder + one angle computer for every
+  // wheel on the page (demo previews + the real game wheel). The demo
+  // previews spin a fixed scripted cycle; the real game wheel spins only
+  // on a real spin and lands on the SERVER's result number — never a demo
+  // number, never a pre-chosen number.
+  function buildWheelDisc(disc) {
+    // Build the 10 number cells once per disc, placed around the disc.
+    if (!disc || disc.children.length) return;
+    for (let i = 0; i <= 9; i++) {
+      const s = document.createElement('span');
+      s.className = 'wp-num';
+      s.dataset.n = i;
+      s.textContent = i;
+      s.style.transform = 'rotate(' + (i * 36) + 'deg) translateY(-78px) rotate(' + (-i * 36) + 'deg)';
+      disc.appendChild(s);
+    }
+  }
+  // Next angle that lands number n at the top, always spinning forward
+  // at least one full turn (+ extraTurns full turns for a real spin feel).
+  function wheelNextAngle(n, currentAngle, extraTurns) {
+    const target = -n * 36;
+    let delta = ((target - currentAngle) % 360 + 360) % 360;
+    if (delta === 0) delta = 360; // always visibly spin
+    return currentAngle + delta + (extraTurns || 0) * 360;
+  }
+  // Mark the landed number on a disc (green) and clear the rest.
+  function markWheelLanded(disc, n) {
+    disc.querySelectorAll('.wp-num').forEach((el) => el.classList.toggle('landed', Number(el.dataset.n) === n));
+  }
   // Lucky Wheel demo preview: a FIXED scripted spin cycle (numbers
   // 7,3,9,1,5,0,8,4,2,6) that rotates the wheel so the pin lands on the
   // next number every few seconds. It is labelled a demo on the page:
@@ -805,17 +834,15 @@
   function renderWheelPreview() {
     // One shared renderer for every demo wheel on the page (front page +
     // account dashboard) — same sequence, same angle, no second copy.
+    // The real game wheel (.wheel-game) is NOT matched here: it moves
+    // only on a real spin, to the server's result.
     const discs = document.querySelectorAll('.wheel-preview .wheel-disc');
     if (!discs.length) return;
     const n = WHEEL_PREVIEW_SEQ[wheelPreviewIdx];
-    // Rotate forward so number n (base angle n*36) lands at the top.
-    const target = -n * 36;
-    let delta = ((target - wheelPreviewAngle) % 360 + 360) % 360;
-    if (delta === 0) delta = 360; // always visibly spin
-    wheelPreviewAngle += delta;
+    wheelPreviewAngle = wheelNextAngle(n, wheelPreviewAngle, 0);
     discs.forEach((disc) => {
       disc.style.transform = 'rotate(' + wheelPreviewAngle + 'deg)';
-      disc.querySelectorAll('.wp-num').forEach((el) => el.classList.toggle('landed', Number(el.dataset.n) === n));
+      markWheelLanded(disc, n);
     });
     [$('wheelPreviewResult'), $('dashWheelResult')].forEach((res) => {
       if (res) res.textContent = 'Pin landed on ' + n + ' — demo only, no XP involved.';
@@ -824,19 +851,7 @@
   function startWheelPreview() {
     const discs = document.querySelectorAll('.wheel-preview .wheel-disc');
     if (!discs.length || wheelPreviewTimer) return;
-    // Build the 10 number cells once per disc, placed around the disc.
-    discs.forEach((disc) => {
-      if (!disc.children.length) {
-        for (let i = 0; i <= 9; i++) {
-          const s = document.createElement('span');
-          s.className = 'wp-num';
-          s.dataset.n = i;
-          s.textContent = i;
-          s.style.transform = 'rotate(' + (i * 36) + 'deg) translateY(-78px) rotate(' + (-i * 36) + 'deg)';
-          disc.appendChild(s);
-        }
-      }
-    });
+    discs.forEach((disc) => buildWheelDisc(disc));
     if (reducedMotion()) { wheelPreviewIdx = 0; renderWheelPreview(); return; }
     wheelPreviewIdx = 0;
     renderWheelPreview();
@@ -1393,8 +1408,13 @@
       $('tXpPrice').textContent = b ? '1 BTC = $' + fmt(b) : '—';
       $('tXpUsd').textContent = b ? '$' + fmt(b) + ' USDT' : '—';
       // 24h High / Low + change from the live BTC klines (last ~24h).
-      const list = (state.market && state.market.BTCUSDT) || [];
-      const win = list.slice(-96);
+      // state.market.BTCUSDT is the whole /api/market-candles response
+      // object ({mode, candles}), not the candle array itself — slicing
+      // the object threw and left the chart stuck on the old market.
+      const d = state.market && state.market.BTCUSDT;
+      const win = d && d.mode === 'candles' && d.candles
+        ? d.candles.slice(-96)
+        : d && d.mode === 'line' && d.prices ? d.prices.slice(-96).map((p) => ({ t: p.t, c: p.p })) : [];
       if (win.length >= 2) {
         const closes = win.map((c) => c.c);
         $('tXp24hHL').textContent = '$' + fmt(Math.max.apply(null, closes)) + ' / $' + fmt(Math.min.apply(null, closes)) + ' USDT';
@@ -1471,18 +1491,27 @@
   async function loadBtcCandles() {
     try {
       // Reuse the landing's live BTC klines when present, else fetch them.
-      let list = (state.market && state.market.BTCUSDT) || null;
-      if (!list || !list.length) {
+      // state.market.BTCUSDT is the whole /api/market-candles response
+      // object ({mode, candles}), not the candle array itself — the old
+      // code treated it as an array and always refetched.
+      const d0 = state.market && state.market.BTCUSDT;
+      let list = null;
+      if (d0 && d0.mode === 'candles' && d0.candles && d0.candles.length) list = d0.candles;
+      else if (d0 && d0.mode === 'line' && d0.prices && d0.prices.length) list = d0.prices.map((p) => ({ t: p.t, o: p.p, h: p.p, l: p.p, c: p.p, v: 0 }));
+      if (!list) {
         const d = await api('/api/market-candles?symbol=BTCUSDT');
-        list = d.candles || [];
+        if (d.mode === 'candles') list = d.candles || [];
+        else list = (d.prices || []).map((p) => ({ t: p.t, o: p.p, h: p.p, l: p.p, c: p.p, v: 0 }));
       }
-      state.btcCandles = list;
-      drawTerminalChart();
-      drawDashTradeChart();
-      $('tNote').textContent = (list && list.length < 2)
-        ? 'Live BTC candles are loading — showing the live price.'
-        : 'Live BTC candles from Binance (BTC/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
-    } catch (e) { /* keep placeholders */ }
+      state.btcCandles = list || [];
+    } catch (e) { /* keep last good candles */ }
+    // Always draw — even when the fetch failed, the chart shows the live
+    // price line with an honest note instead of a stale drawing.
+    drawTerminalChart();
+    drawDashTradeChart();
+    $('tNote').textContent = (state.btcCandles && state.btcCandles.length < 2)
+      ? 'Live BTC candles are loading — showing the live price.'
+      : 'Live BTC candles from Binance (BTC/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
   }
   async function loadGoldCandles() {
     try {
@@ -1501,14 +1530,16 @@
       }
       state.goldCandles = list || [];
       state.goldMode = mode;
-      drawTerminalChart();
-      drawDashTradeChart();
-      $('tNote').textContent = (list && list.length < 2)
-        ? 'Live Gold candles are loading — showing the live price.'
-        : mode === 'line'
-        ? 'Gold chart is a live line from sampled gold prices (PAXG candles unavailable). Chart prices in USDT.'
-        : 'Live Gold candles from Binance (PAXG/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
-    } catch (e) { /* keep placeholders */ }
+    } catch (e) { /* keep last good candles */ }
+    // Always draw — even when the fetch failed, the chart shows the live
+    // price line with an honest note instead of a stale drawing.
+    drawTerminalChart();
+    drawDashTradeChart();
+    $('tNote').textContent = (state.goldCandles && state.goldCandles.length < 2)
+      ? 'Live Gold candles are loading — showing the live price.'
+      : state.goldMode === 'line'
+      ? 'Gold chart is a live line from sampled gold prices (PAXG candles unavailable). Chart prices in USDT.'
+      : 'Live Gold candles from Binance (PAXG/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
   }
   function loadTerminalChart() {
     if (state.tradeMarket === 'btc') loadBtcCandles();
@@ -1547,7 +1578,11 @@
       const d = await api('/api/xp-candles?timeframe=' + state.tradeTf);
       state.xpCandles = d.candles || [];
       state.heroCandles = state.xpCandles;
-      drawXpChart(state.xpCandles, d.currentPricePkr);
+      // The terminal canvas shows the XP chart only when XP is the active
+      // market. At boot the market is Gold, so the flat XP line must not
+      // be painted onto the terminal canvas — the Gold chart is what the
+      // user sees when the tab opens.
+      if (state.tradeMarket === 'xp') drawXpChart(state.xpCandles, d.currentPricePkr);
       drawTradePreview();
       drawDashTradeChart();
       renderMarketTable(); // live markets table (XP sparkline)
@@ -1557,8 +1592,14 @@
     } catch (e) { /* keep placeholders */ }
   }
   async function loadTerminal() {
-    await loadPrices(); // first, so the USD rate is set before the chart draws
+    // Draw FIRST from the candles the boot already cached, so the chart is
+    // visible the moment the tab opens — never a stale boot drawing or a
+    // blank canvas while the live data loads. Then refresh the candles and
+    // the live prices, and redraw with the fresh price.
+    drawTerminalChart();
     loadTerminalChart();
+    await loadPrices(); // first, so the USD rate is set before the chart draws
+    drawTerminalChart();
     loadPositions();
     stopPosPoll();
     posPoll = setInterval(() => { loadTerminalChart(); loadPositions(); }, 30000);
@@ -1674,6 +1715,30 @@
   });
 
   // ---------- wheel ----------
+  // The real game wheel: the same disc as the demo previews (gold border,
+  // red pin, 10x hub, numbers 0–9), built once at load so it is visible
+  // the moment the Lucky Wheel tab opens — number 0 resting at the top.
+  // It moves ONLY on a real spin, to the number the server returns.
+  let wheelGameAngle = 0, wheelSpinning = false;
+  buildWheelDisc($('wheelGameDisc'));
+  function spinGameWheelTo(n) {
+    const disc = $('wheelGameDisc');
+    if (!disc) return;
+    if (reducedMotion()) {
+      // No animation: snap to the result instantly, result shown as text.
+      disc.style.transition = 'none';
+      wheelGameAngle = wheelNextAngle(n, wheelGameAngle, 0);
+      disc.style.transform = 'rotate(' + wheelGameAngle + 'deg)';
+      markWheelLanded(disc, n);
+      void disc.offsetWidth; // reflow so the transition restore takes effect
+      disc.style.transition = '';
+      return;
+    }
+    // Two extra full turns, then land on the server's number.
+    wheelGameAngle = wheelNextAngle(n, wheelGameAngle, 2);
+    disc.style.transform = 'rotate(' + wheelGameAngle + 'deg)';
+    markWheelLanded(disc, n);
+  }
   const grid = $('wheelGrid');
   for (let i = 0; i <= 9; i++) {
     const b = document.createElement('button');
@@ -1687,15 +1752,32 @@
   }
   $('spinBtn').addEventListener('click', async () => {
     if (state.wheelPick === null) { msg('Pick a number first.', false); return; }
+    if (wheelSpinning) return; // one spin at a time
+    wheelSpinning = true;
+    $('spinBtn').disabled = true;
     try {
       const d = await api('/api/wheel', { method: 'POST', body: { pick: state.wheelPick, bet: $('wheelBet').value } });
-      $('wheelResult').textContent = d.won
-        ? 'Pin landed on ' + d.result + ' — 10x! You won ' + fmt(d.payout) + ' XP.'
-        : 'Pin landed on ' + d.result + ' — bet lost.';
-      $('wheelResult').style.color = d.won ? '#007a46' : '#e63946';
-      $('spinList').innerHTML = '<li><span>Pick ' + d.pick + ' → ' + d.result + '</span><b>' + (d.won ? '+' + fmt(d.payout) : '−' + fmt($('wheelBet').value)) + ' XP</b></li>' + $('spinList').innerHTML;
-      loadMe();
-    } catch (e) { msg(errText(e), false); }
+      // The wheel is a DISPLAY of the server's result: spin it to the
+      // number the server returned, and show the outcome when the pin
+      // lands (after the 1.4s disc transition).
+      spinGameWheelTo(d.result);
+      const settle = () => {
+        $('wheelResult').textContent = d.won
+          ? 'Pin landed on ' + d.result + ' — 10x! You won ' + fmt(d.payout) + ' XP.'
+          : 'Pin landed on ' + d.result + ' — bet lost.';
+        $('wheelResult').style.color = d.won ? '#007a46' : '#e63946';
+        $('spinList').innerHTML = '<li><span>Pick ' + d.pick + ' → ' + d.result + '</span><b>' + (d.won ? '+' + fmt(d.payout) : '−' + fmt($('wheelBet').value)) + ' XP</b></li>' + $('spinList').innerHTML;
+        loadMe();
+        wheelSpinning = false;
+        $('spinBtn').disabled = false;
+      };
+      if (reducedMotion()) settle();
+      else setTimeout(settle, 1450);
+    } catch (e) {
+      msg(errText(e), false);
+      wheelSpinning = false;
+      $('spinBtn').disabled = false;
+    }
   });
 
   // ---------- code breaker ----------

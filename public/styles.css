@@ -396,33 +396,35 @@ td b { color: var(--ink); }
 }
 .wheel-result { font-size: 22px; font-weight: 900; text-align: center; padding: 12px; }
 
-/* ---------- lucky wheel preview (front page demo — no XP, no server) ---------- */
-.wheel-preview { position: relative; width: 200px; height: 200px; margin: 14px auto 6px; }
-.wheel-preview .wheel-disc {
+/* ---------- lucky wheel discs: demo previews (front page + dashboard, no XP,
+   no server) AND the real game wheel (spins to the server's result) ----------
+   One look, shared rules: gold border, red pin, 10x hub. */
+.wheel-preview, .wheel-game { position: relative; width: 200px; height: 200px; margin: 14px auto 6px; }
+.wheel-preview .wheel-disc, .wheel-game .wheel-disc {
   position: absolute; inset: 0; border-radius: 50%;
   border: 3px solid var(--gold);
   background: radial-gradient(circle, #ffffff 0%, #eaf6fb 78%);
   transition: transform 1.4s cubic-bezier(.3,.7,.3,1);
 }
-.wheel-preview .wp-num {
+.wheel-preview .wp-num, .wheel-game .wp-num {
   position: absolute; left: 50%; top: 50%;
   width: 34px; height: 34px; margin: -17px 0 0 -17px;
   display: flex; align-items: center; justify-content: center;
   font-size: 16px; font-weight: 800; color: var(--ink);
   background: #fff; border: 2px solid var(--line); border-radius: 50%;
 }
-.wheel-preview .wp-num.landed {
+.wheel-preview .wp-num.landed, .wheel-game .wp-num.landed {
   background: linear-gradient(135deg, var(--green), var(--teal));
   color: #fff; border-color: transparent;
 }
-.wheel-preview .wp-hub {
+.wheel-preview .wp-hub, .wheel-game .wp-hub {
   position: absolute; left: 50%; top: 50%;
   width: 46px; height: 46px; margin: -23px 0 0 -23px;
   border-radius: 50%; display: flex; align-items: center; justify-content: center;
   background: linear-gradient(135deg, var(--gold), var(--gold-d));
   color: #fff; font-size: 17px; font-weight: 900; z-index: 2;
 }
-.wheel-preview .wp-pin {
+.wheel-preview .wp-pin, .wheel-game .wp-pin {
   position: absolute; top: -7px; left: 50%; transform: translateX(-50%);
   width: 0; height: 0; z-index: 3;
   border-left: 9px solid transparent; border-right: 9px solid transparent;
