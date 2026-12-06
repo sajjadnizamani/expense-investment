@@ -118,7 +118,45 @@
         </div>
       </div>
     </div>
-    <div class="grid" style="margin-top:16px" id="gamePreviews">
+    <div class="card market-card" style="margin-top:16px" id="marketTable">
+      <div class="section-head">
+        <p class="kicker">LIVE MARKETS</p>
+        <h3>Live markets</h3>
+        <p class="muted">Real prices, right now — XP from this server, BTC and Gold from live Binance data.</p>
+      </div>
+      <div class="market-scroll">
+      <table class="market-table">
+        <thead><tr><th>Market</th><th>Price</th><th>24h change</th><th>Last 24h</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><span class="mkt-coin">XP</span><b>XP</b><span class="muted"> / USDT</span></td>
+            <td class="mono" id="mktXpPrice">—</td>
+            <td id="mktXpChg"><span class="chg flat">—</span></td>
+            <td><canvas class="spark" id="mktXpSpark" width="96" height="32"></canvas></td>
+          </tr>
+          <tr>
+            <td><span class="mkt-coin btc">₿</span><b>Bitcoin</b><span class="muted"> BTC / USDT</span></td>
+            <td class="mono" id="mktBtcPrice">—</td>
+            <td id="mktBtcChg"><span class="chg flat">—</span></td>
+            <td><canvas class="spark" id="mktBtcSpark" width="96" height="32"></canvas></td>
+          </tr>
+          <tr>
+            <td><span class="mkt-coin gold">Au</span><b>Gold</b><span class="muted"> PAXG / USDT</span></td>
+            <td class="mono" id="mktGoldPrice">—</td>
+            <td id="mktGoldChg"><span class="chg flat">—</span></td>
+            <td><canvas class="spark" id="mktGoldSpark" width="96" height="32"></canvas></td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="muted">BTC and Gold candles come from Binance public market data; the XP price is sampled live by this server. Every number here is real.</p>
+    </div>
+    <div class="section-head">
+      <p class="kicker">PLAY &amp; TRADE</p>
+      <h3>Games — live previews</h3>
+      <p class="muted">Watch the terminal and the Code Breaker play, then log in to play for real XP.</p>
+    </div>
+    <div class="grid" style="margin-top:12px" id="gamePreviews">
       <div class="card">
         <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
         <h3>Trade XP — live preview <span class="badge gold">PREVIEW</span></h3>
@@ -177,7 +215,12 @@
         <p>• <b>Withdrawals to your wallet</b> — paid in dollars at the live rate, fee only 0.2 XP.</p>
       </div>
     </div>
-    <div class="grid" style="margin-top:16px" id="leaderboard">
+    <div class="section-head">
+      <p class="kicker">TOP PERFORMERS</p>
+      <h3>Leaderboard</h3>
+      <p class="muted">The most verified referrals and the most XP traded.</p>
+    </div>
+    <div class="grid" style="margin-top:12px" id="leaderboard">
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 21h8M12 17v4M7 4h10v6a5 5 0 0 1-10 0V4z"/><path d="M7 6H4a1 1 0 0 0-1 1c0 2 1.5 3 3 3M17 6h3a1 1 0 0 1 1 1c0 2-1.5 3-3 3"/></svg></div>
         <h3>Leaderboard — Top Referrers</h3>
@@ -191,9 +234,13 @@
         <ul class="list" id="lbTraders"><li class="muted">Loading…</li></ul>
       </div>
     </div>
-    <div class="card" style="margin-top:16px" id="faq">
-      <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></div>
+    <div class="section-head">
+      <p class="kicker">NEED HELP?</p>
       <h3>Frequently asked questions</h3>
+      <p class="muted">How XP, referrals, trading, games and withdrawals work.</p>
+    </div>
+    <div class="card" style="margin-top:12px" id="faq">
+      <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></div>
       <details><summary>What is XP?</summary><p>XP is this site's token. Its price is shown on the site as a live number that updates with the market — the number you see is the price right now.</p></details>
       <details><summary>How do I register and verify?</summary><p>Register with a referral code, then enter the 6-digit code on the Verify page. If you chose email, the code is emailed to you automatically; for SMS or WhatsApp the owner forwards it to you. Codes are valid for 15 minutes. Verification activates your account and credits your referrer with 10 XP.</p></details>
       <details><summary>How does the referral 10 XP work?</summary><p>Share your referral code. Every new account that registers with it and verifies earns you 10 XP in Cash. At 15 verified referrals your account life ends: bonus plus your own investment back is paid, and a new account is needed to earn referral profit again.</p></details>
@@ -613,6 +660,13 @@
         <h3 style="margin-top:16px">Recent ledger</h3>
         <div id="ownerLedger" style="max-height:300px;overflow-y:auto"></div>
       </div>
+      <div class="card">
+        <h3>Reset a member PIN</h3>
+        <p class="muted">For a member who forgot their PIN. Only you can reset it — it needs this panel's owner PIN. The member logs in with the new PIN; withdrawals stay locked for 24 hours after a reset.</p>
+        <label>Member email</label><input id="rpEmail" type="email" placeholder="member@example.com">
+        <label>New PIN (4–8 digits)</label><input id="rpPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn gold" id="rpBtn">Reset PIN</button>
+      </div>
     </div>
     <div class="grid" id="ownerPanels4" style="margin-top:16px;display:none">
       <div class="card">
@@ -658,7 +712,21 @@
     </div>
   </section>
 
-  <footer>Expense Investment — XP Token Network.</footer>
+  <footer class="foot">
+    <div class="foot-brand">
+      <div class="coin">XP</div>
+      <div><b>Expense Investment</b><small>XP Token Network</small></div>
+    </div>
+    <div class="foot-links">
+      <button data-view="home" type="button">Home</button>
+      <button data-view="trading" type="button">Trade XP</button>
+      <button data-view="wheel" type="button">Lucky Wheel</button>
+      <button data-view="codebreaker" type="button">Code Breaker</button>
+      <button data-view="referral" type="button">Referral</button>
+      <button data-view="withdraw" type="button">Withdraw</button>
+    </div>
+    <p>Expense Investment — XP Token Network. Trade XP, play, earn, withdraw in USDT.</p>
+  </footer>
 </div>
 <script src="/app.js"></script>
 </body>

@@ -438,6 +438,37 @@ function router() {
     res.json({ ok: true, verified: true });
   });
 
+  // Owner-only member PIN reset (the member forgot their PIN — there is
+  // no self-serve reset, and /api/change-pin still needs the current
+  // PIN). The owner sets a new 4–8 digit PIN; the member logs in with
+  // it. Sets pin_changed_at so the 24h withdrawal lock applies, clears
+  // any PIN-failure block, and clears the IP block recorded on that
+  // account (same as /unblock) so the member can log in again from
+  // their device. Returns {ok:true} only — the PIN is never returned.
+  r.post('/reset-pin', needOwner, async (req, res) => {
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const newPin = String(req.body.newPin || '');
+    if (!email) return bad(res, 400, 'email_required');
+    if (!/^\d{4,8}$/.test(newPin)) return bad(res, 400, 'pin_invalid');
+    try {
+      const acc = await pool.query('SELECT id, last_ip FROM accounts WHERE email = $1', [email]);
+      if (!acc.rows.length) return bad(res, 404, 'account_not_found');
+      const pinHash = await auth.hashPin(newPin);
+      await pool.query(
+        "UPDATE accounts SET pin_hash = $1, pin_changed_at = now(), failed_pin_attempts = 0, status = 'active' WHERE id = $2",
+        [pinHash, acc.rows[0].id]
+      );
+      if (acc.rows[0].last_ip) {
+        await pool.query('DELETE FROM ip_blocks WHERE ip = $1', [acc.rows[0].last_ip]);
+      }
+      await ownerAction(pool, 'reset_pin', acc.rows[0].id, { email });
+      res.json({ ok: true });
+    } catch (e) {
+      console.error('reset-pin error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   // ---------- PKR -> USDT conversion tracker ----------
   // Members pay the owner in PKR (JazzCash / Easypaisa / bank) when they
   // buy XP. The owner converts that PKR to USDT on Binance/Bitget P2P

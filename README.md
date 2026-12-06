@@ -15,9 +15,12 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
 - **XP token:** 1 XP = 5 Saudi Riyal (live rate from open.er-api.com,
   SAR base: xpUsd = 5 × rates.USD ≈ $1.33, xpEur = 5 × rates.EUR,
   xpPkr = 5 × rates.PKR ≈ 368 PKR, internal only). The site shows only
-  the **live numbers** — "1 XP = €1.23 · 1.3333 USDT" on the landing
-  (EUR + USDT only, on one line, never PKR, never the formula); the
-  Trade XP chart label uses the same EUR + USDT pair. Live price is
+  the **live number** — "1 XP = 1.3333 USDT" on the landing
+  (USDT only, on one line, never PKR, never the formula); the
+  Trade XP chart label uses the same USDT-only price. The landing also
+  has a live markets table (XP / BTC / Gold, real Binance klines with
+  sparklines) in an exchange-style look with the site's own colours.
+  Live price is
   fetched from open.er-api.com and cached for 1 hour; if the source is
   unreachable the last saved price is used and flagged stale. The live
   USD/PKR rate (same source, base USD) is also served as `usdPkr`, and
@@ -98,7 +101,7 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   (labelled previews, login still required to play), and the
   registration form in a card right up front (same `/api/register` flow:
   name, email, PIN, referral code required, channel picker), live stats
-  strip (1 XP in EUR + USDT on one line, 24h High/Low in USDT, Remaining in
+  strip (1 XP in USDT on one line, 24h High/Low in USDT, Remaining in
   USDT), "How it works" briefing,
   share section (WhatsApp, Facebook, copy-referral-link — shares the
   site), and SEO meta (title, description, keywords, Open Graph +
@@ -128,7 +131,12 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
 - **Security:** 5 wrong PIN tries block the account **and** the IP until
   the owner unblocks them. Only the owner can create the first (root)
   account and issue XP. All money movements run in database transactions
-  and are written to an audit ledger.
+  and are written to an audit ledger. **Forgotten member PIN:** only the
+  owner can reset it — Owner Panel → "Reset a member PIN" (email + new
+  4–8 digit PIN, `POST /api/owner/reset-pin`); the member then logs in
+  with the new PIN, withdrawals stay locked for 24 hours, and any
+  PIN-failure block is cleared. There is no self-serve reset, and
+  `/api/change-pin` still needs the current PIN.
 
 ## Project layout
 
@@ -217,7 +225,7 @@ Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /issue-tokens`, `POST /approve-purchase`,
 `POST /approve-withdrawal`, `POST /reject-withdrawal`,
 `POST /suspend`, `POST /clawback`, `POST /mark-milestone-paid`,
-`POST /unblock`, `POST /verify-now`, `POST /pkr-usdt`,
+`POST /unblock`, `POST /verify-now`, `POST /reset-pin`, `POST /pkr-usdt`,
 `GET /pkr-usdt`, `GET /profit-preview`, `POST /distribute-profit`,
 `GET /wallets`, `POST /wallets`.
 

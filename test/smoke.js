@@ -1166,7 +1166,7 @@ async function main() {
     ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'") && appJs8.includes('chg === 0'));
     ok('hero scene fetches real BTC/Gold klines with HD canvas', appJs8.includes('/api/market-candles?symbol=') && appJs8.includes('PAXGUSDT') && appJs8.includes('BTCUSDT') && appJs8.includes('fitCanvas') && appJs8.includes('devicePixelRatio') && appJs8.includes('loadMarketCandles') && appJs8.includes('setHeroAsset'));
     ok('hero chart draws real volume bars (not sample counts)', appJs8.includes('Real Binance volume bars') && !appJs8.includes('Activity bars') && !appJs8.includes('c.n || 1'));
-    ok('landing price is EUR + USDT only, terminal chart label matches', appJs8.includes('formatXpPriceLanding') && appJs8.includes("fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT'") && appJs8.includes('const pair = formatXpPriceLanding(xp);') && appJs8.includes("$('homeXpPrice').textContent = pair;") && appJs8.includes('formatXpPriceLanding(state.xp)') && !appJs8.includes('formatXpPrice(state.xp)') && appJs8.includes("$('tXpPrice').textContent = formatXpPriceLanding(xp);") && !appJs8.includes('function formatXpPrice(') && !appJs8.includes("fmtBtc(xp.xpBtc)"));
+    ok('landing price is USDT only, terminal chart label matches', appJs8.includes('formatXpPriceLanding') && appJs8.includes("fmtUsdt4(xp.xpUsdt) + ' USDT'") && !appJs8.includes('fmtEur(') && appJs8.includes('const pair = formatXpPriceLanding(xp);') && appJs8.includes("$('homeXpPrice').textContent = pair;") && appJs8.includes('formatXpPriceLanding(state.xp)') && !appJs8.includes('formatXpPrice(state.xp)') && appJs8.includes("$('tXpPrice').textContent = formatXpPriceLanding(xp);") && !appJs8.includes('function formatXpPrice(') && !appJs8.includes("fmtBtc(xp.xpBtc)"));
     const stylesCss8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
     ok('landing price stays on one line (nowrap + full-width stat on phones)', stylesCss8.includes('#xpPriceText { white-space: nowrap; }') && stylesCss8.includes('.hero-card .stat b.xp { color: #ffe066; white-space: nowrap; font-size: 16px; }') && stylesCss8.includes('.hero-card .stat:first-child { grid-column: 1 / -1; }') && stylesCss8.includes('grid-template-columns: 1.6fr 1fr 1fr 1fr;') && stylesCss8.includes('#tXpPrice { white-space: nowrap; }') && stylesCss8.includes('white-space: nowrap'));
     ok('no PKR in any price display (frontend)', !appJs8.includes("'1 XP = ' + fmt(xp.xpPkr)") && !appJs8.includes("fmt(xp.xpPkr) + ' PKR'") && !appJs8.includes("fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR'") && !appJs8.includes("'Live XP price: ' + fmt(price) + ' PKR'"));
@@ -1208,7 +1208,7 @@ async function main() {
     const gl = await getGoldLine(getPool());
     ok('gold line returns sampled prices + a live price', gl.mode === 'line' && Array.isArray(gl.prices) && gl.prices.length >= 1 && gl.price > 0);
 
-    // 26. XP price in EUR + USDT everywhere (landing + terminal chart
+    // 26. XP price in USDT only everywhere (landing + terminal chart
     // label), never PKR (owner orders 2026-12-06). Internal PKR math is
     // changed. The formula itself lives in src/prices.js + the docs —
     // its currency name never appears on the site.
@@ -1294,6 +1294,56 @@ async function main() {
     ok('no 10x next to a referral or fee amount (frontend JS)', !/referral[^]{0,30}10x|10x[^]{0,30}referral|fee[^]{0,30}10x|10x[^]{0,30}fee/i.test(appJs10));
     // (d) Transfers / moves show XP amounts only, never a fiat figure.
     ok('send and ledger amounts show XP only', appJs10.includes("msg('Sent ' + fmt($('sendAmount').value) + ' XP to '") && appJs10.includes("fmt(x.amount) + ' XP</b></li>'"));
+
+    // 28. Bitget-style look redesign (owner order 2026-12-06): the site
+    // looks like a modern exchange (live markets table, section heads,
+    // dark footer band) with the SAME colours — the palette is untouched.
+    // The price display is USDT only: "1 XP = 1.3333 USDT".
+    // (a) Served landing HTML: markets table + section heads + footer.
+    const home11 = await (await fetch(base + '/')).text();
+    ok('landing has the live markets table', home11.includes('id="marketTable"') && home11.includes('id="mktXpPrice"') && home11.includes('id="mktBtcPrice"') && home11.includes('id="mktGoldPrice"') && home11.includes('id="mktXpSpark"') && home11.includes('id="mktBtcSpark"') && home11.includes('id="mktGoldSpark"') && home11.includes('Live markets'));
+    ok('landing has exchange-style section heads', home11.includes('LIVE MARKETS') && home11.includes('PLAY &amp; TRADE') && home11.includes('TOP PERFORMERS') && home11.includes('NEED HELP?'));
+    ok('landing has the dark footer band', home11.includes('class="foot"') && home11.includes('foot-links') && home11.includes('Trade XP'));
+    // (b) Colours are unchanged: the exact palette values are still there.
+    const stylesCss11 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('palette unchanged', stylesCss11.includes('--ink: #0a2138;') && stylesCss11.includes('--green: #00a862;') && stylesCss11.includes('--green-d: #007a46;') && stylesCss11.includes('--teal: #00b8a9;') && stylesCss11.includes('--gold: #ffb300;') && stylesCss11.includes('--gold-d: #c47f00;') && stylesCss11.includes('--bg: #eefaff;') && stylesCss11.includes('--card: #ffffff;') && stylesCss11.includes('--red: #e63946;') && stylesCss11.includes('--line: #d7ecf5;'));
+    // (c) Frontend: the markets table is fed by real data only, and the
+    // leaderboard has rank badges.
+    const appJs11 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('markets table renders real XP/BTC/Gold data', appJs11.includes('renderMarketTable()') && appJs11.includes('state.market') && appJs11.includes('heroAssetChange') && appJs11.includes('formatXpPriceLanding(xp)') && appJs11.includes('drawSpark'));
+    ok('leaderboard rows carry rank badges', appJs11.includes('lb-rank') && appJs11.includes("' top' + x.rank") && stylesCss11.includes('.lb-rank.top1'));
+
+    // 29. Owner-gated member PIN reset (owner order 2026-12-06): the
+    // root account's PIN was forgotten — the owner resets it from the
+    // panel. No self-serve reset exists; /api/change-pin still needs
+    // the current PIN.
+    // (a) Create + login with the old PIN.
+    r = await call('POST', '/api/owner/create-account', { name: 'Pin Test', email: 'pin@test.local', phone: '03000000021', pin: '1111' }, ownerToken);
+    ok('pin-reset test account created', r.status === 200);
+    r = await call('POST', '/api/login', { email: 'pin@test.local', pin: '1111' });
+    ok('login with the old PIN works before reset', r.status === 200 && !!r.data.token);
+    // (b) Wrong owner token -> 401; invalid new PIN -> 400; unknown email -> 404.
+    r = await call('POST', '/api/owner/reset-pin', { email: 'pin@test.local', newPin: '2222' }, 'bad-owner-token');
+    ok('reset-pin with a wrong owner token is refused', r.status === 401);
+    r = await call('POST', '/api/owner/reset-pin', { email: 'pin@test.local', newPin: '12' }, ownerToken);
+    ok('reset-pin with an invalid new PIN is refused', r.status === 400 && r.data.error === 'pin_invalid');
+    r = await call('POST', '/api/owner/reset-pin', { email: 'nobody@test.local', newPin: '2222' }, ownerToken);
+    ok('reset-pin for an unknown email is refused', r.status === 404 && r.data.error === 'account_not_found');
+    // (c) Block the account first (5 failures), then reset: old PIN must
+    // fail, new PIN must work, failures cleared, pin_changed_at set.
+    await pool.query("UPDATE accounts SET failed_pin_attempts = 5, status = 'blocked' WHERE email = 'pin@test.local'");
+    r = await call('POST', '/api/owner/reset-pin', { email: 'pin@test.local', newPin: '2222' }, ownerToken);
+    ok('owner resets the PIN', r.status === 200 && r.data.ok === true);
+    const pinRow = (await pool.query("SELECT failed_pin_attempts, pin_changed_at, status FROM accounts WHERE email = 'pin@test.local'")).rows[0];
+    ok('reset clears failures, unblocks and sets pin_changed_at', Number(pinRow.failed_pin_attempts) === 0 && !!pinRow.pin_changed_at && pinRow.status === 'active');
+    r = await call('POST', '/api/login', { email: 'pin@test.local', pin: '1111' });
+    ok('login with the old PIN fails after reset', r.status === 401);
+    r = await call('POST', '/api/login', { email: 'pin@test.local', pin: '2222' });
+    ok('login with the new PIN works after reset', r.status === 200 && !!r.data.token);
+    // (d) Served HTML: the reset form is in the owner panel, and the
+    // PIN is never shown back.
+    const home12 = await (await fetch(base + '/')).text();
+    ok('owner panel has the reset PIN form', home12.includes('id="rpEmail"') && home12.includes('id="rpPin"') && home12.includes('id="rpBtn"') && home12.includes('Reset a member PIN'));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

@@ -4,21 +4,20 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
-  // Price displays are EUR + USDT only — PKR never appears in a price
-  // display (owner rule, 2026-12-06). EUR 2 decimals, USDT 4. A missing
+  // Price displays are USDT only — PKR never appears in a price
+  // display (owner rule, 2026-12-06). USDT 4 decimals. A missing
   // value shows "—", never a fabricated number. One format is used for
   // the landing AND the Trade XP chart label, so the price always reads
   // the same everywhere on the site.
   const fmtUsdt4 = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(4));
-  const fmtEur = (n) => (n === null || n === undefined || isNaN(n) ? '—' : '€' + Number(n).toFixed(2));
   // The XP price format (landing hero pill, stats strip, ticker, and the
-  // Trade XP chart label): "€1.23 · 1.3333 USDT" — EUR + USDT only, no
-  // BTC figure (owner order, 2026-12-06). Compact "·" separators so the
-  // line fits on ONE line, even on a 360px phone (see the nowrap rules
-  // in styles.css).
+  // Trade XP chart label): "1.3333 USDT" — USDT only (owner order,
+  // 2026-12-06). Compact, so the line fits on ONE line, even on a 360px
+  // phone (see the nowrap rules in styles.css). The API still returns
+  // the Euro value; the display drops it.
   function formatXpPriceLanding(xp) {
     if (!xp) return '—';
-    return fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT';
+    return fmtUsdt4(xp.xpUsdt) + ' USDT';
   }
   // Convert an internal PKR price to a USDT display string (4 decimals).
   // Used for terminal prices, position rows and chart axes. Returns '—'
@@ -71,6 +70,7 @@
         account_suspended: 'This account is suspended.',
         account_ended: 'This account life has ended (15-referral milestone). A new account is needed.',
         account_not_active: 'This account is not active.',
+        account_not_found: 'No account with that email.',
         referral_required: 'A referral code is required to register.',
         referral_invalid: 'That referral code is not valid.',
         email_exists: 'An account with this email already exists.',
@@ -158,16 +158,21 @@
     b.addEventListener('click', () => show(b.dataset.view));
   });
 
+  // Footer quick links (landing footer band) switch views the same way.
+  document.querySelectorAll('.foot-links button').forEach((b) => {
+    b.addEventListener('click', () => show(b.dataset.view));
+  });
+
   // ---------- prices (XP only — the asset is XP) ----------
   async function loadPrices() {
     try {
       const xp = await api('/api/token-price');
       state.xp = xp;
-      // Landing price displays are EUR + USDT only — PKR never appears
+      // Landing price displays are USDT only — PKR never appears
       // in a price display (owner rule, 2026-12-06). The internal PKR
-      // price stays server-side; the landing only shows the pair.
+      // price stays server-side; the landing only shows the USDT price.
       const pair = formatXpPriceLanding(xp);
-      $('xpPriceText').textContent = (xp.xpUsdt || xp.xpEur) ? ('1 XP = ' + pair) : 'XP price unavailable';
+      $('xpPriceText').textContent = xp.xpUsdt ? ('1 XP = ' + pair) : 'XP price unavailable';
       $('xpPill').classList.toggle('stale', !!xp.stale);
       $('homeXpPrice').textContent = pair;
       // 24h market stats (from real sampled prices only). When history is
@@ -192,6 +197,7 @@
         : xp.xp24hFull ? 'Last 24 hours.' : 'Change since ' + new Date(xp.xp24hSince).toLocaleString() + '.';
       $('priceNote').textContent = xp.stale ? 'Showing the last saved price (live source unreachable).' : '';
       updateTradePrices();
+      renderMarketTable(); // live markets table (XP row)
     } catch (e) { /* keep placeholders */ }
     // Live Binance P2P USDT/PKR rate (cached 5 minutes server-side).
     // Shown as the USDT value of a Buy XP payment (informational only).
@@ -271,7 +277,7 @@
     // Price is always the live number only — the pricing formula never
     // appears anywhere on the site (owner rule, 2026-12-06).
     let items = '<span>XP PRICE <b>LIVE</b></span><span>REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b></span><span>LUCKY WHEEL PAYS <b class="g">10×</b></span><span>15 REFERRALS = <b>BONUS + INVESTMENT BACK</b></span>';
-    if (state.xp && (state.xp.xpUsdt || state.xp.xpEur)) {
+    if (state.xp && state.xp.xpUsdt) {
       items = '<span>1 XP = <b>' + formatXpPriceLanding(state.xp) + '</b></span>' + items;
     }
     track.innerHTML = items + items;
@@ -605,6 +611,7 @@
     }
     drawHeroChart();
     updateMarketNote();
+    renderMarketTable(); // live markets table (BTC/Gold rows)
   }
   // One-line note under the hero scene: stale data or the gold line
   // fallback, so the visitor always knows what they are looking at.
@@ -629,6 +636,65 @@
     if (gold) gold.classList.toggle('active', sym === 'PAXGUSDT');
     drawHeroChart();
     updateMarketNote();
+  }
+
+  // ---------- live markets table (landing, exchange-style) ----------
+  // Rows for XP, BTC and Gold, fed ONLY by data already fetched: XP
+  // from GET /api/token-price, BTC/Gold from GET /api/market-candles.
+  // Nothing is fabricated: a row shows "—" until its real data arrives.
+  function drawSpark(cv, values, up) {
+    if (!cv || !values || values.length < 2) return;
+    const { ctx, W, H } = fitCanvas(cv);
+    ctx.clearRect(0, 0, W, H);
+    let lo = Infinity, hi = -Infinity;
+    values.forEach((v) => { lo = Math.min(lo, v); hi = Math.max(hi, v); });
+    if (!isFinite(lo) || !isFinite(hi) || hi === lo) { lo -= 1; hi += 1; }
+    const x = (i) => (i / (values.length - 1)) * (W - 2) + 1;
+    const y = (v) => 2 + (1 - (v - lo) / (hi - lo)) * (H - 4);
+    const col = up === false ? '#e63946' : '#00a862';
+    ctx.beginPath();
+    values.forEach((v, i) => { if (i === 0) ctx.moveTo(x(i), y(v)); else ctx.lineTo(x(i), y(v)); });
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.lineTo(x(values.length - 1), H);
+    ctx.lineTo(x(0), H);
+    ctx.closePath();
+    ctx.fillStyle = up === false ? 'rgba(230,57,70,.10)' : 'rgba(0,168,98,.10)';
+    ctx.fill();
+    ctx.lineWidth = 1;
+  }
+  function chgHtml(chg) {
+    if (chg === null || chg === undefined) return '<span class="chg flat">—</span>';
+    const up = chg >= 0;
+    return '<span class="chg ' + (up ? 'up' : 'down') + '">' + (up ? '▲ +' : '▼ ') + fmt(chg) + '%</span>';
+  }
+  function renderMarketTable() {
+    // XP row — live price + 24h change from /api/token-price.
+    const xp = state.xp;
+    const xpPrice = $('mktXpPrice'), xpChg = $('mktXpChg');
+    if (xpPrice) xpPrice.textContent = xp ? formatXpPriceLanding(xp) : '—';
+    if (xpChg) xpChg.innerHTML = xp ? chgHtml(xp.xp24hChangePct) : '<span class="chg flat">—</span>';
+    drawSpark($('mktXpSpark'), (state.heroCandles || []).map((c) => c.c), xp ? (xp.xp24hChangePct || 0) >= 0 : true);
+    // BTC + Gold rows — live Binance klines from /api/market-candles.
+    [['BTCUSDT', 'mktBtc'], ['PAXGUSDT', 'mktGold']].forEach(([sym, pre]) => {
+      const d = state.market[sym];
+      const priceEl = $(pre + 'Price'), chgEl = $(pre + 'Chg');
+      if (!priceEl || !chgEl) return;
+      if (d && d.mode === 'candles' && d.candles && d.candles.length >= 2) {
+        const list = d.candles.slice(-48);
+        const last = list[list.length - 1].c;
+        const chg = heroAssetChange(list);
+        priceEl.textContent = '$' + fmt(last);
+        chgEl.innerHTML = chgHtml(chg);
+        drawSpark($(pre + 'Spark'), list.map((c) => c.c), (chg || 0) >= 0);
+      } else if (d && d.mode === 'line' && d.prices && d.prices.length >= 2) {
+        const price = d.price || d.prices[d.prices.length - 1].p;
+        priceEl.textContent = '$' + fmt(price);
+        chgEl.innerHTML = '<span class="chg flat">—</span>';
+        drawSpark($(pre + 'Spark'), d.prices.slice(-48).map((p) => p.p), true);
+      }
+    });
   }
 
   // ---------- landing game previews ----------
@@ -919,10 +985,10 @@
     try {
       const d = await api('/api/leaderboard');
       $('lbReferrers').innerHTML = d.referrers.length
-        ? d.referrers.map((x) => '<li><span>' + x.rank + '. ' + esc(x.name) + '</span><b>' + x.count + ' verified</b></li>').join('')
+        ? d.referrers.map((x) => '<li><span><span class="lb-rank' + (x.rank <= 3 ? ' top' + x.rank : '') + '">' + x.rank + '</span>' + esc(x.name) + '</span><b>' + x.count + ' verified</b></li>').join('')
         : '<li class="muted">No referrers yet.</li>';
       $('lbTraders').innerHTML = d.traders.length
-        ? d.traders.map((x) => '<li><span>' + x.rank + '. ' + esc(x.name) + '</span><b>' + fmt(x.volumeXp) + ' XP</b></li>').join('')
+        ? d.traders.map((x) => '<li><span><span class="lb-rank' + (x.rank <= 3 ? ' top' + x.rank : '') + '">' + x.rank + '</span>' + esc(x.name) + '</span><b>' + fmt(x.volumeXp) + ' XP</b></li>').join('')
         : '<li class="muted">No trades yet.</li>';
     } catch (e) { /* keep placeholders */ }
   }
@@ -1035,6 +1101,7 @@
       state.heroCandles = state.xpCandles;
       drawXpChart(state.xpCandles, d.currentPricePkr);
       drawTradePreview();
+      renderMarketTable(); // live markets table (XP sparkline)
       $('tNote').textContent = (d.candles && d.candles.length < 2)
         ? 'Candles are built from the XP price sampled by this server; history is still growing. Chart prices in USDT.'
         : 'Live XP candles from prices sampled by this server. Chart prices in USDT.' + (d.stale ? ' (showing last saved values)' : '');
@@ -1497,6 +1564,16 @@
       await api('/api/owner/issue-tokens', { owner: true, method: 'POST', body: { email: $('itEmail').value, amount: $('itAmount').value, wallet: $('itWallet').value, note: $('itNote').value } });
       msg('XP issued.');
       openOwner();
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- Owner: reset a member PIN (forgotten PIN) ----------
+  // The new PIN is never shown back — the field is cleared on success.
+  $('rpBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/owner/reset-pin', { owner: true, method: 'POST', body: { email: $('rpEmail').value, newPin: $('rpPin').value } });
+      $('rpPin').value = '';
+      msg('PIN reset — login with the new PIN. Withdrawals are locked for 24 hours.');
     } catch (e) { msg(errText(e), false); }
   });
 
