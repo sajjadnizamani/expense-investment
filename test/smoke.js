@@ -1076,6 +1076,61 @@ async function main() {
     r = await call('DELETE', '/api/payout-accounts/' + wdPaId, null, saraToken);
     ok('BEP20 payout account deleted to clean up', r.status === 200);
 
+    // 23. Direct ATM withdrawal fee is 15 XP, not dollars (owner correction
+    // 2026-12-06). The math already charged 15 XP; only the labels said
+    // the fee was dollars. A fresh member proves the math end to end: Cash is debited
+    // amount + 15 XP, the root ATM is credited amount + 15 XP, and the
+    // ledger note reads "15 XP fee".
+    const DIRECT_WALLET = '0x9999999999999999999999999999999999999999';
+    r = await call('POST', '/api/register', {
+      name: 'Direct Test', email: 'direct@test.local', phone: '03000000009', pin: '2222',
+      referralCode: 'EXP-6CV2E3', channel: 'sms',
+    });
+    ok('direct-fee member registered', r.status === 200 && !!r.data.accountId);
+    const directCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='direct@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'direct@test.local', code: directCode });
+    ok('direct-fee member verified', r.status === 200 && r.data.verified === true);
+    r = await call('POST', '/api/login', { email: 'direct@test.local', pin: '2222' });
+    ok('direct-fee member login works', r.status === 200 && !!r.data.token);
+    const directToken = r.data.token;
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'direct@test.local', amount: 100, wallet: 'atm', note: 'direct fee test' }, ownerToken);
+    ok('owner issued 100 XP to direct member ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/move-to-cash', { amount: 45, pin: '2222' }, directToken);
+    ok('direct member moves 45 XP to Cash (one-time 15 XP fee)', r.status === 200 && r.data.feeCharged === 15 && r.data.atmAfter === 40 && r.data.cashAfter === 45);
+    r = await call('POST', '/api/withdraw', { walletAddress: DIRECT_WALLET, amount: 30, pin: '2222' }, directToken);
+    ok('direct withdrawal request created awaiting member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    const directWCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='direct@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'direct@test.local', code: directWCode }, directToken);
+    ok('direct member OTP places withdrawal as pending', r.status === 200 && r.data.status === 'pending');
+    const directWd = await pool.query(
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='direct@test.local') ORDER BY id DESC LIMIT 1"
+    );
+    const rootAtmBeforeDirect = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: directWd.rows[0].id, directAtm: true }, ownerToken);
+    ok('direct ATM approval sends with a 15 XP fee (not dollars)', r.status === 200 && r.data.status === 'sent' && r.data.directFeeXp === 15 && r.data.feeXp === 0.2 && r.data.netXp === 29.8 && r.data.amountUsd === 7.17);
+    const directCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='direct@test.local'");
+    ok('direct member Cash debited amount + 15 XP fee (45 - 30 - 15 = 0)', Number(directCash.rows[0].cash_xp) === 0);
+    const rootAtmAfterDirect = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('root ATM credited amount + 15 XP fee', rootAtmAfterDirect === rootAtmBeforeDirect + 45);
+    const directNote = await pool.query(
+      "SELECT note FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='direct@test.local') AND kind = 'withdrawal_sent' ORDER BY id DESC LIMIT 1"
+    );
+    ok('ledger note says "15 XP fee"', directNote.rows[0].note.includes('(direct ATM, 15 XP fee)'));
+    const directFeeRow = await pool.query(
+      "SELECT amount FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='direct@test.local') AND kind = 'withdrawal_fee' AND amount = -15 ORDER BY id DESC LIMIT 1"
+    );
+    ok('direct 15 XP fee written to the ledger', directFeeRow.rows.length === 1);
+    const home7 = await (await fetch(base + '/')).text();
+    ok('withdraw text says 15 XP fee', home7.includes('Direct ATM withdrawal carries a 15 XP fee.'));
+    const appJs7 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('owner checkbox says "Direct ATM (15 XP fee)"', appJs7.includes('Direct ATM (15 XP fee)'));
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

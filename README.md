@@ -52,7 +52,7 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   ≥ 3 verified direct referrals; otherwise a **one-time 15 XP fee**
   unlocks it forever. The fee goes to the root (owner) account's ATM.
 - **Transfers** account-to-account land in the receiver's **ATM**.
-- **Direct ATM withdrawal** carries a **$15 fee** (charged on approval).
+- **Direct ATM withdrawal** carries a **15 XP fee** (charged on approval).
 - **Trade XP terminal (XP only — no gold, no other coin):** the terminal
   trades the XP price itself (live XP price in PKR; USD via the live
   USD/PKR rate). IQ Option-style layout: big candlestick chart on top

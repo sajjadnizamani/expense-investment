@@ -5,7 +5,7 @@
 //  - Withdrawal ALWAYS via Cash, minimum 30 XP, owner approval required.
 //  - ATM -> Cash is free when Cash holds >= 30 XP or the account has >= 3
 //    verified direct referrals; otherwise a ONE-TIME 15 XP fee unlocks it.
-//  - Direct ATM withdrawal carries a $15 fee (handled in the owner panel).
+//  - Direct ATM withdrawal carries a 15 XP fee (handled in the owner panel).
 //  - Transfers land in the receiver's ATM. XP trading: LONG / SHORT
 //    with leverage, TP / SL, isolated or cross margin.
 //  - Lucky Wheel: bet min 2 XP, pick 0-9, 10x when the pin lands on it.

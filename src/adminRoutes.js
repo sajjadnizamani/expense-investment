@@ -242,10 +242,10 @@ function router() {
   // value of the NET XP. On success the withdrawal is marked Sent, the
   // member's Cash is debited, and the receipt (method, wallet address,
   // XP amount, fee, net XP, USD, time) is returned. Direct ATM
-  // withdrawals carry a $15 fee, charged here.
+  // withdrawals carry a 15 XP fee, charged here.
   r.post('/approve-withdrawal', needOwner, async (req, res) => {
     const withdrawalId = parseInt(req.body.withdrawalId, 10);
-    const directAtm = req.body.directAtm === true; // $15 fee route
+    const directAtm = req.body.directAtm === true; // 15 XP fee route
     if (!withdrawalId) return bad(res, 400, 'withdrawal_required');
     try {
       const xp = await getXpPrice(pool);
@@ -274,7 +274,7 @@ function router() {
         await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [cashAfter, a.id]);
         await c.query("UPDATE withdrawals SET status = 'sent', decided_at = now(), amount_usd = $1 WHERE id = $2", [amountUsd === null ? 0 : amountUsd, withdrawalId]);
         await ledger(c, a.id, 'withdrawal_sent', -num(wd.amount_xp), 'cash', cashAfter,
-          'Withdrawal sent to wallet ' + wd.account_number + (directAtm ? ' (direct ATM, $15 fee)' : ''), 'withdrawal', withdrawalId);
+          'Withdrawal sent to wallet ' + wd.account_number + (directAtm ? ' (direct ATM, 15 XP fee)' : ''), 'withdrawal', withdrawalId);
         await ledger(c, a.id, 'withdrawal_fee', -feeXp, 'cash', cashAfter, 'Withdrawal fee (0.2 XP)', 'withdrawal', withdrawalId);
         if (directFeeXp) {
           await ledger(c, a.id, 'withdrawal_fee', -directFeeXp, 'cash', cashAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);

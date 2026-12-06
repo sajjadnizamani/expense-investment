@@ -1098,7 +1098,7 @@
         return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP (' + fmt(w.amount_pkr) + ' PKR)</b></div>' +
           '<div class="btn-row"><button class="btn gold" data-approve-wd="' + w.id + '">Approve &amp; Send — 1 tap</button>' +
           '<button class="btn red" data-reject="' + w.id + '">Reject</button>' +
-          '<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-direct="' + w.id + '" style="width:auto"> Direct ATM ($15 fee)</label></div></div>';
+          '<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-direct="' + w.id + '" style="width:auto"> Direct ATM (15 XP fee)</label></div></div>';
       }).join('') : '<p class="muted">No pending withdrawals.</p>';
       document.querySelectorAll('[data-approve-wd]').forEach((el) => {
         el.addEventListener('click', async () => {
