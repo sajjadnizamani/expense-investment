@@ -258,6 +258,7 @@
         <input id="buyAmount" type="number" min="10" step="1" placeholder="100">
         <label>Amount paid (PKR)</label>
         <input id="buyPkr" type="number" min="0" step="1" placeholder="0">
+        <div id="buyUsdtEq" class="muted" style="margin-top:4px"></div>
         <label>Payment method</label>
         <select id="buyMethod">
           <option value="jazzcash">JazzCash</option>
@@ -562,6 +563,35 @@
         <div id="ownerMilestones"></div>
         <h3 style="margin-top:16px">Recent ledger</h3>
         <div id="ownerLedger" style="max-height:300px;overflow-y:auto"></div>
+      </div>
+    </div>
+    <div class="grid" id="ownerPanels4" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>PKR → USDT</h3>
+        <p class="muted">Members pay in PKR; you convert it to USDT on Binance/Bitget P2P yourself and record each conversion here.</p>
+        <div class="kv"><span>PKR received today</span><b id="oTodayPkr">—</b></div>
+        <div class="kv"><span>Live P2P rate</span><b id="oP2pRate">—</b></div>
+        <div class="kv"><span>USDT value of today's PKR</span><b id="oTodayUsdt">—</b></div>
+        <label>PKR amount</label><input id="convPkr" type="number" min="0" step="0.01" placeholder="29000">
+        <label>USDT received</label><input id="convUsdt" type="number" min="0" step="0.01" placeholder="100">
+        <label>Rate (PKR per USDT)</label><input id="convRate" type="number" min="0" step="0.01" placeholder="290">
+        <label>Exchange</label>
+        <select id="convExchange"><option value="binance">Binance</option><option value="bitget">Bitget</option></select>
+        <label>Reference</label><input id="convRef" type="text" placeholder="P2P order / txn ref">
+        <button class="btn gold" id="convBtn">Record conversion</button>
+        <h3 style="margin-top:16px">Conversion history</h3>
+        <div id="convList"></div>
+      </div>
+      <div class="card">
+        <h3>Distribute profit</h3>
+        <p class="muted">Pay members a percentage profit from your own trading. Members see only the credit — never the trading behind it. Only distribute real gains.</p>
+        <label>Percentage (%)</label><input id="profitPct" type="number" min="0" max="100" step="0.1" placeholder="5">
+        <label>Basis</label>
+        <select id="profitBasis"><option value="balance">Current balance (ATM + Cash)</option><option value="investment">Total investment (approved purchases)</option></select>
+        <label>Note / period</label><input id="profitNote" type="text" placeholder="e.g. Dec 2026">
+        <div class="btn-row"><button class="btn" id="profitPreviewBtn">Preview</button></div>
+        <p class="muted" id="profitPreview"></p>
+        <button class="btn gold" id="profitDistBtn" disabled>Distribute profit</button>
       </div>
     </div>
   </section>

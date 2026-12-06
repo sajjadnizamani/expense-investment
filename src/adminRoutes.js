@@ -97,7 +97,8 @@ function router() {
              (SELECT COUNT(*) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_count,
              (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_xp,
              (SELECT COALESCE(SUM(amount_usd),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_usd,
-             (SELECT COUNT(*) FROM withdrawals WHERE status = 'pending' AND requested_at >= $1 AND requested_at < $2) AS today_pending_count`,
+             (SELECT COUNT(*) FROM withdrawals WHERE status = 'pending' AND requested_at >= $1 AND requested_at < $2) AS today_pending_count,
+             (SELECT COALESCE(SUM(amount_pkr),0) FROM token_purchases WHERE status = 'approved' AND decided_at >= $1 AND decided_at < $2) AS today_pkr_received`,
           [dayStart.toISOString(), dayEnd.toISOString()]
         ),
         // Accounts with a withdrawal currently in progress (for status tags).
@@ -116,6 +117,7 @@ function router() {
       res.json({
         ok: true,
         counts: counts.rows[0],
+        todayPkrReceived: num(today.rows[0].today_pkr_received),
         todayWithdrawals: {
           sentCount: Number(today.rows[0].today_sent_count),
           sentXp: num(today.rows[0].today_sent_xp),
@@ -434,6 +436,163 @@ function router() {
     await pool.query("UPDATE accounts SET verified = TRUE, verified_at = now() WHERE id = $1", [acc.rows[0].id]);
     await ownerAction(pool, 'verify_now', acc.rows[0].id, { email });
     res.json({ ok: true, verified: true });
+  });
+
+  // ---------- PKR -> USDT conversion tracker ----------
+  // Members pay the owner in PKR (JazzCash / Easypaisa / bank) when they
+  // buy XP. The owner converts that PKR to USDT on Binance/Bitget P2P
+  // himself — there is no automatic route (Binance has no official P2P
+  // buy API; Bitget's P2P API is for verified merchants only) — and
+  // records each conversion here, so the books show how much PKR came
+  // in and how much USDT went out, at which rate, on which exchange.
+  r.post('/pkr-usdt', needOwner, async (req, res) => {
+    const pkrAmount = round2(num(req.body.pkrAmount));
+    const usdtAmount = round2(num(req.body.usdtAmount));
+    const rate = round2(num(req.body.rate));
+    const exchange = String(req.body.exchange || '').toLowerCase();
+    const reference = String(req.body.reference || '').slice(0, 200);
+    if (!pkrAmount || pkrAmount <= 0) return bad(res, 400, 'pkr_amount_invalid');
+    if (!usdtAmount || usdtAmount <= 0) return bad(res, 400, 'usdt_amount_invalid');
+    if (!rate || rate <= 0) return bad(res, 400, 'rate_invalid');
+    if (!['binance', 'bitget'].includes(exchange)) return bad(res, 400, 'exchange_invalid');
+    try {
+      const ins = await pool.query(
+        `INSERT INTO pkr_usdt_conversions (pkr_amount, usdt_amount, rate_pkr_per_usdt, exchange, reference)
+         VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+        [pkrAmount, usdtAmount, rate, exchange, reference]
+      );
+      await ownerAction(pool, 'pkr_usdt', null, { pkrAmount, usdtAmount, rate, exchange, reference });
+      res.json({ ok: true, id: ins.rows[0].id });
+    } catch (e) {
+      console.error('pkr-usdt error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  r.get('/pkr-usdt', needOwner, async (req, res) => {
+    try {
+      const rows = await pool.query(
+        'SELECT * FROM pkr_usdt_conversions ORDER BY created_at DESC, id DESC LIMIT 50'
+      );
+      res.json({ ok: true, conversions: rows.rows });
+    } catch (e) {
+      console.error('pkr-usdt list error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- Profit distribution (percentage profit to members) ----------
+  // The owner trades and pays members a percentage profit from his own
+  // trading. Members see only the credit ("Profit share") and the
+  // period/note — never the trading behind it. This is an
+  // owner-controlled credit: the site cannot verify the owner's trading
+  // profit, so the owner must only distribute real gains (see README).
+  // basis 'balance' = each verified member's current total XP (ATM +
+  // Cash); basis 'investment' = each verified member's total approved
+  // token purchases in XP. Profit per member = basis * percentage / 100,
+  // rounded to 2 decimals; members with a zero basis (or a zero rounded
+  // profit) are skipped. Only verified, active accounts receive profit.
+  function parseProfitInput(req) {
+    const body = req.body || {}; // GET requests have no body
+    const percentage = num(body.percentage ?? req.query.percentage);
+    const basis = String(body.basis ?? req.query.basis ?? 'balance');
+    if (!Number.isFinite(percentage) || percentage <= 0 || percentage > 100) return { error: 'percentage_invalid' };
+    if (!['balance', 'investment'].includes(basis)) return { error: 'basis_invalid' };
+    return { percentage, basis };
+  }
+
+  async function profitTargets(pool, percentage, basis) {
+    const rows = await pool.query(
+      `SELECT a.id, a.name, a.email, a.atm_xp, a.cash_xp,
+              COALESCE(SUM(p.amount_xp), 0) AS invested
+       FROM accounts a
+       LEFT JOIN token_purchases p ON p.account_id = a.id AND p.status = 'approved'
+       WHERE a.verified = TRUE AND a.status = 'active'
+       GROUP BY a.id, a.name, a.email, a.atm_xp, a.cash_xp
+       ORDER BY a.id ASC`
+    );
+    const members = [];
+    let totalXp = 0;
+    for (const a of rows.rows) {
+      const base = basis === 'investment' ? num(a.invested) : round2(num(a.atm_xp) + num(a.cash_xp));
+      if (base <= 0) continue;
+      const profit = round2((base * percentage) / 100);
+      if (profit <= 0) continue;
+      members.push({ id: a.id, name: a.name, email: a.email, basis: base, profit });
+      totalXp = round2(totalXp + profit);
+    }
+    return { members, count: members.length, totalXp };
+  }
+
+  // Preview: "This will pay X XP to N members" — before confirming.
+  r.get('/profit-preview', needOwner, async (req, res) => {
+    const parsed = parseProfitInput(req);
+    if (parsed.error) return bad(res, 400, parsed.error);
+    try {
+      const t = await profitTargets(pool, parsed.percentage, parsed.basis);
+      res.json({ ok: true, count: t.count, totalXp: t.totalXp });
+    } catch (e) {
+      console.error('profit-preview error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Distribute: each member's credit is its own DB transaction, so one
+  // member failing never blocks the rest. The basis is re-read inside
+  // each transaction, so the credit uses a fresh balance. Credits go to
+  // the member's Cash with a ledger entry kind 'profit_share' naming the
+  // period/note — the member's activity shows "Profit +X XP" and nothing
+  // about the trading behind it.
+  r.post('/distribute-profit', needOwner, async (req, res) => {
+    const parsed = parseProfitInput(req);
+    if (parsed.error) return bad(res, 400, parsed.error);
+    const note = String(req.body.note || '').trim().slice(0, 200);
+    try {
+      const targets = await profitTargets(pool, parsed.percentage, parsed.basis);
+      let distributedCount = 0;
+      let totalXp = 0;
+      for (const m of targets.members) {
+        try {
+          const credited = await withTx(async (c) => {
+            const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [m.id]);
+            if (!acc.rows.length) return 0;
+            const a = acc.rows[0];
+            if (!a.verified || a.status !== 'active') return 0;
+            let base;
+            if (parsed.basis === 'investment') {
+              const inv = await c.query(
+                "SELECT COALESCE(SUM(amount_xp),0) AS s FROM token_purchases WHERE account_id = $1 AND status = 'approved'",
+                [a.id]
+              );
+              base = num(inv.rows[0].s);
+            } else {
+              base = round2(num(a.atm_xp) + num(a.cash_xp));
+            }
+            if (base <= 0) return 0;
+            const profit = round2((base * parsed.percentage) / 100);
+            if (profit <= 0) return 0;
+            const cashAfter = round2(num(a.cash_xp) + profit);
+            await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [cashAfter, a.id]);
+            const label = note ? 'Profit share (' + note + ')' : 'Profit share';
+            await ledger(c, a.id, 'profit_share', profit, 'cash', cashAfter, label, 'profit', null);
+            return profit;
+          });
+          if (credited > 0) {
+            distributedCount += 1;
+            totalXp = round2(totalXp + credited);
+          }
+        } catch (e) {
+          console.error('distribute-profit member failed', m.id, e.message);
+        }
+      }
+      await ownerAction(pool, 'distribute_profit', null, {
+        percentage: parsed.percentage, basis: parsed.basis, note, distributedCount, totalXp,
+      });
+      res.json({ ok: true, distributedCount, totalXp });
+    } catch (e) {
+      console.error('distribute-profit error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
   });
 
   return r;

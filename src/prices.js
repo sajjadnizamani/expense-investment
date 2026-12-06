@@ -163,4 +163,56 @@ async function getXp24hStats(pool) {
   };
 }
 
-module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, round2, XP_RS_ADDON, OZ_GRAMS };
+async function fetchJsonPost(url, body, timeoutMs = 8000) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'User-Agent': 'Expense-App/1.0' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' from ' + url);
+    return await res.json();
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+// Live Binance P2P USDT/PKR best BUY rate. The P2P search endpoint is
+// public — no API key is needed. This is the rate the owner uses when he
+// converts member PKR to USDT himself on Binance/Bitget P2P (there is no
+// automatic route: Binance has no official P2P buy API and Bitget's P2P
+// API is for verified merchants only). Cached 5 minutes. Never throws:
+// on any failure it returns the last cached value flagged stale, or
+// rate null. The site never crashes because this fetch failed.
+const P2P_URL = 'https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search';
+const P2P_TTL_SEC = 300;
+async function getP2pRate(pool) {
+  const cached = await getCached(pool, 'p2p', P2P_TTL_SEC);
+  if (cached && cached.ageSec < P2P_TTL_SEC) {
+    return { rate: cached.value.rate, stale: false, updatedAt: cached.updatedAt };
+  }
+  try {
+    const data = await fetchJsonPost(P2P_URL, {
+      page: 1, rows: 10, payTypes: [], asset: 'USDT', fiat: 'PKR',
+      tradeType: 'BUY', publisherType: null,
+    });
+    const ads = (data && data.data) || [];
+    const prices = ads
+      .map((a) => parseFloat(a && a.adv && a.adv.price))
+      .filter((p) => Number.isFinite(p) && p > 0);
+    if (!prices.length) throw new Error('No P2P ads returned');
+    const rate = round2(Math.min(...prices));
+    await setCached(pool, 'p2p', { rate });
+    return { rate, stale: false, updatedAt: new Date().toISOString() };
+  } catch (e) {
+    if (cached) {
+      return { rate: cached.value.rate, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
+    }
+    return { rate: null, stale: true, updatedAt: null, error: String(e.message || e) };
+  }
+}
+
+module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, round2, XP_RS_ADDON, OZ_GRAMS };

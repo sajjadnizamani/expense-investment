@@ -792,6 +792,151 @@ async function main() {
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     ok('owner overview loads', r.status === 200 && Array.isArray(r.data.accounts) && r.data.accounts.length >= 17);
 
+    // 18. PKR -> USDT tracker + profit distribution.
+    // (a) Fresh verified members with known balances: A 100 ATM, B 50
+    // ATM, C zero (skipped by profit). Approved purchases for the
+    // investment basis: A 200 XP, B none.
+    for (const [nm, em] of [['Prof A', 'profa@test.local'], ['Prof B', 'profb@test.local'], ['Prof C', 'profc@test.local']]) {
+      r = await call('POST', '/api/owner/create-account', { name: nm, email: em, phone: '03000000011', pin: '2222' }, ownerToken);
+      ok('profit test member created: ' + nm, r.status === 200);
+    }
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'profa@test.local', amount: 100, wallet: 'atm', note: 'profit test' }, ownerToken);
+    ok('issued 100 XP to A', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'profb@test.local', amount: 50, wallet: 'atm', note: 'profit test' }, ownerToken);
+    ok('issued 50 XP to B', r.status === 200 && r.data.balanceAfter === 50);
+    await pool.query(
+      `INSERT INTO token_purchases (account_id, amount_xp, amount_pkr, method, receipt_ref, status, decided_at)
+       VALUES ((SELECT id FROM accounts WHERE email='profa@test.local'), 200, 13294, 'jazzcash', 'PROFIT-TEST', 'approved', now())`
+    );
+    r = await call('POST', '/api/login', { email: 'profa@test.local', pin: '2222' });
+    ok('member A login works', r.status === 200 && !!r.data.token);
+    const profAToken = r.data.token;
+
+    // (b) Profit preview, balance basis: the preview is global (all
+    // verified, active members with a balance), so the expected values
+    // are computed from the DB the same way the server computes them.
+    const balRows = await pool.query(`SELECT atm_xp, cash_xp FROM accounts WHERE verified = TRUE AND status = 'active'`);
+    let expBalCount = 0, expBalTotal = 0;
+    for (const a of balRows.rows) {
+      const base = Math.round((Number(a.atm_xp) + Number(a.cash_xp)) * 100) / 100;
+      if (base <= 0) continue;
+      const profit = Math.round((base * 10 / 100) * 100) / 100;
+      if (profit <= 0) continue;
+      expBalCount++;
+      expBalTotal = Math.round((expBalTotal + profit) * 100) / 100;
+    }
+    ok('balance preview has members to pay (incl. A and B)', expBalCount >= 2 && expBalTotal >= 15);
+    r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=balance', null, ownerToken);
+    ok('profit preview (balance, 10%) matches the DB', r.status === 200 && r.data.count === expBalCount && r.data.totalXp === expBalTotal);
+    // (c) Profit preview, investment basis: expected values from the DB.
+    const invRows = await pool.query(
+      `SELECT a.id, COALESCE(SUM(p.amount_xp),0) AS invested FROM accounts a
+       LEFT JOIN token_purchases p ON p.account_id = a.id AND p.status = 'approved'
+       WHERE a.verified = TRUE AND a.status = 'active' GROUP BY a.id`
+    );
+    let expInvCount = 0, expInvTotal = 0;
+    for (const a of invRows.rows) {
+      const base = Number(a.invested);
+      if (base <= 0) continue;
+      const profit = Math.round((base * 10 / 100) * 100) / 100;
+      if (profit <= 0) continue;
+      expInvCount++;
+      expInvTotal = Math.round((expInvTotal + profit) * 100) / 100;
+    }
+    ok('investment preview includes A (200 XP -> 20)', expInvCount >= 1 && expInvTotal >= 20);
+    r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=investment', null, ownerToken);
+    ok('profit preview (investment, 10%) matches the DB', r.status === 200 && r.data.count === expInvCount && r.data.totalXp === expInvTotal);
+    // (d) Preview validation + owner-only.
+    r = await call('GET', '/api/owner/profit-preview?percentage=0&basis=balance', null, ownerToken);
+    ok('profit preview rejects 0%', r.status === 400 && r.data.error === 'percentage_invalid');
+    r = await call('GET', '/api/owner/profit-preview?percentage=150&basis=balance', null, ownerToken);
+    ok('profit preview rejects >100%', r.status === 400 && r.data.error === 'percentage_invalid');
+    r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=wrong', null, ownerToken);
+    ok('profit preview rejects bad basis', r.status === 400 && r.data.error === 'basis_invalid');
+    r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=balance');
+    ok('profit preview requires owner login', r.status === 401);
+    r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=balance', null, saraToken);
+    ok('profit preview rejects a member token', r.status === 401);
+
+    // (e) Distribute, balance basis 10%, note 'Dec 2026': every eligible
+    // member is credited; A gets exactly 10 Cash (100 XP * 10%).
+    r = await call('POST', '/api/owner/distribute-profit', { percentage: 10, basis: 'balance', note: 'Dec 2026' }, ownerToken);
+    ok('profit distributed matches the balance preview', r.status === 200 && r.data.distributedCount === expBalCount && r.data.totalXp === expBalTotal);
+    r = await call('GET', '/api/me', null, profAToken);
+    ok('A cash credited with 10 XP profit', r.status === 200 && r.data.account.cashXp === 10);
+    const profRows = await pool.query(
+      `SELECT amount, note FROM token_ledger WHERE kind = 'profit_share'
+       AND account_id = (SELECT id FROM accounts WHERE email='profa@test.local')
+       ORDER BY created_at DESC, id DESC LIMIT 1`
+    );
+    ok("A's profit_share ledger row names the period", profRows.rows.length === 1 && Number(profRows.rows[0].amount) === 10 && profRows.rows[0].note.includes('Dec 2026'));
+    r = await call('GET', '/api/notifications', null, profAToken);
+    ok('member notifications show Profit share', r.status === 200 && r.data.notifications.some((n) => n.kind === 'profit_share' && n.title === 'Profit share'));
+
+    // (f) Distribute, investment basis 10%: every member with approved
+    // purchases is credited; A gets exactly 20 more Cash (200 XP * 10%).
+    r = await call('POST', '/api/owner/distribute-profit', { percentage: 10, basis: 'investment', note: 'Dec 2026' }, ownerToken);
+    ok('investment-basis distribution matches its preview', r.status === 200 && r.data.distributedCount === expInvCount && r.data.totalXp === expInvTotal);
+    r = await call('GET', '/api/me', null, profAToken);
+    ok('A cash is now 30 XP after both distributions', r.status === 200 && r.data.account.cashXp === 30);
+    r = await call('POST', '/api/owner/distribute-profit', { percentage: 0, basis: 'balance', note: 'x' }, ownerToken);
+    ok('distribute rejects 0%', r.status === 400 && r.data.error === 'percentage_invalid');
+
+    // (g) Conversion record + list + validation + owner-only.
+    r = await call('POST', '/api/owner/pkr-usdt', { pkrAmount: 29000, usdtAmount: 100, rate: 290, exchange: 'binance', reference: 'P2P-001' }, ownerToken);
+    ok('conversion recorded', r.status === 200 && !!r.data.id);
+    r = await call('GET', '/api/owner/pkr-usdt', null, ownerToken);
+    ok('conversion list returns the record', r.status === 200 && r.data.conversions.some((x) => x.reference === 'P2P-001' && Number(x.usdt_amount) === 100 && x.exchange === 'binance'));
+    r = await call('POST', '/api/owner/pkr-usdt', { pkrAmount: 29000, usdtAmount: 100, rate: 290, exchange: 'other', reference: 'X' }, ownerToken);
+    ok('conversion rejects bad exchange', r.status === 400 && r.data.error === 'exchange_invalid');
+    r = await call('POST', '/api/owner/pkr-usdt', { pkrAmount: 0, usdtAmount: 100, rate: 290, exchange: 'bitget', reference: 'X' }, ownerToken);
+    ok('conversion rejects zero PKR', r.status === 400 && r.data.error === 'pkr_amount_invalid');
+    r = await call('GET', '/api/owner/pkr-usdt');
+    ok('conversion list requires owner login', r.status === 401);
+
+    // (h) Today's PKR received: approve a purchase, then the overview
+    // reports it (PKT day boundary, decided_at = now).
+    const purIns = await pool.query(
+      `INSERT INTO token_purchases (account_id, amount_xp, amount_pkr, method, receipt_ref, status)
+       VALUES ((SELECT id FROM accounts WHERE email='profa@test.local'), 10, 5000, 'jazzcash', 'PKR-TEST', 'pending') RETURNING id`
+    );
+    r = await call('POST', '/api/owner/approve-purchase', { purchaseId: purIns.rows[0].id, approve: true }, ownerToken);
+    ok('test purchase approved', r.status === 200);
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    ok('overview reports today PKR received', r.status === 200 && Number(r.data.todayPkrReceived) >= 5000);
+
+    // (i) P2P rate endpoint: mocked Binance fetch (best = lowest buy
+    // price) + stale fallback from the cache + never-crash with no cache.
+    const realFetch = global.fetch;
+    global.fetch = async (url, opts) => {
+      if (String(url).includes('p2p.binance.com')) {
+        return new Response(JSON.stringify({ code: '000000', data: [{ adv: { price: '293.50' } }, { adv: { price: '290.50' } }, { adv: { price: '295.00' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return realFetch(url, opts);
+    };
+    r = await call('GET', '/api/p2p-rate');
+    ok('p2p-rate returns the best (lowest) buy price', r.status === 200 && r.data.rate === 290.5 && r.data.stale === false);
+    global.fetch = async (url, opts) => {
+      if (String(url).includes('p2p.binance.com')) throw new Error('network down');
+      return realFetch(url, opts);
+    };
+    const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES ('p2p', $1::jsonb, $2)
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = EXCLUDED.updated_at`,
+      [JSON.stringify({ rate: 289 }), tenMinAgo]
+    );
+    r = await call('GET', '/api/p2p-rate');
+    ok('p2p-rate falls back to the cached rate flagged stale', r.status === 200 && r.data.rate === 289 && r.data.stale === true);
+    await pool.query("DELETE FROM price_cache WHERE key = 'p2p'");
+    r = await call('GET', '/api/p2p-rate');
+    ok('p2p-rate never crashes: no cache + fetch down still 200', r.status === 200 && r.data.rate === null && r.data.stale === true);
+    global.fetch = realFetch;
+
+    // (j) New owner-panel elements are in the served HTML.
+    const home3 = await (await fetch(base + '/')).text();
+    ok('owner panel has PKR->USDT + profit sections', home3.includes('id="oTodayPkr"') && home3.includes('id="convPkr"') && home3.includes('id="convList"') && home3.includes('id="profitPct"') && home3.includes('id="profitPreviewBtn"') && home3.includes('id="profitDistBtn"') && home3.includes('id="buyUsdtEq"'));
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

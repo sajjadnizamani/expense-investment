@@ -12,7 +12,7 @@
 //  - 15 verified direct referrals ends the account life (milestone payout).
 const express = require('express');
 const { getPool, withTx, num, statusTagFor } = require('./db');
-const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, round2 } = require('./prices');
+const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, round2 } = require('./prices');
 const auth = require('./auth');
 const mailer = require('./mailer');
 
@@ -169,6 +169,22 @@ function router() {
       res.json({ ok: true, ...xp, usdPkr, ...stats });
     } catch (e) {
       res.status(500).json({ ok: false, error: 'price_unavailable' });
+    }
+  });
+
+  // ---------- public Binance P2P USDT/PKR rate ----------
+  // Best BUY rate, cached 5 minutes server-side. Never crashes the site:
+  // on any failure it returns the last cached rate flagged stale, or
+  // rate null. The owner uses this rate when he converts member PKR to
+  // USDT on P2P himself; members see it as the USDT value of a Buy XP
+  // payment (informational only — the purchase flow is unchanged).
+  r.get('/p2p-rate', async (req, res) => {
+    try {
+      const rate = await getP2pRate(pool);
+      res.json({ ok: true, ...rate });
+    } catch (e) {
+      console.error('p2p-rate error', e.message);
+      res.json({ ok: true, rate: null, stale: true, updatedAt: null });
     }
   });
 
@@ -1151,6 +1167,7 @@ function router() {
     position_close: 'Position closed',
     position_liquidated: 'Position liquidated',
     milestone_payout: 'Milestone payout',
+    profit_share: 'Profit share',
     issue: 'XP issued',
   };
   r.get('/notifications', needMember, async (req, res) => {

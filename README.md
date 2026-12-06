@@ -204,10 +204,26 @@ Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /issue-tokens`, `POST /approve-purchase`,
 `POST /approve-withdrawal`, `POST /reject-withdrawal`,
 `POST /suspend`, `POST /clawback`, `POST /mark-milestone-paid`,
-`POST /unblock`, `POST /verify-now`.
+`POST /unblock`, `POST /verify-now`, `POST /pkr-usdt`,
+`GET /pkr-usdt`, `GET /profit-preview`, `POST /distribute-profit`.
+
+Public: `GET /api/p2p-rate` — live Binance P2P USDT/PKR best BUY rate
+(cached 5 minutes, stale flag when unreachable).
 
 ## Honest limits of this build
 
+- **Profit distribution is an owner-controlled credit.** The owner
+  trades himself and pays members a percentage profit from his own
+  trading. The site cannot verify the owner's trading profit, so the
+  owner must only distribute real gains. Members see only the credit
+  ("Profit share" + period) in their wallet and notifications — never
+  the trading behind it.
+- **PKR -> USDT has no automatic route.** Members pay in PKR; the owner
+  converts it to USDT on Binance/Bitget P2P himself and records each
+  conversion in the owner panel. The live P2P rate shown on the site is
+  Binance's public best BUY rate (cached 5 minutes); Bitget's P2P API
+  is for verified merchants only, and Binance has no official P2P buy
+  API — so no code can place the P2P trade for the owner.
 - **Email OTP (free, Gmail SMTP).** Registration codes (channel
   'email') and withdrawal member OTPs are emailed automatically when
   `SMTP_USER` + `SMTP_PASS` (a Gmail app password) are set in the host

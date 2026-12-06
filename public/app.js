@@ -10,6 +10,7 @@
     account: null,
     me: null,
     xp: null,
+    p2pRate: null,
     wheelPick: null,
   };
 
@@ -77,6 +78,12 @@
         game_not_found: 'Game not found.',
         guess_invalid: 'Enter 4 digits (0–9).',
         game_required: 'Start a game first.',
+        percentage_invalid: 'Percentage must be more than 0 and at most 100.',
+        basis_invalid: 'Pick a valid basis (balance or investment).',
+        pkr_amount_invalid: 'Enter a PKR amount more than 0.',
+        usdt_amount_invalid: 'Enter a USDT amount more than 0.',
+        rate_invalid: 'Enter a rate more than 0.',
+        exchange_invalid: 'Pick Binance or Bitget.',
       };
       return map[e.error] || e.error;
     }
@@ -148,7 +155,25 @@
       $('priceNote').textContent = xp.stale ? 'Showing the last saved price (live source unreachable).' : '';
       updateTradePrices();
     } catch (e) { /* keep placeholders */ }
+    // Live Binance P2P USDT/PKR rate (cached 5 minutes server-side).
+    // Shown as the USDT value of a Buy XP payment (informational only).
+    try {
+      const p2p = await api('/api/p2p-rate');
+      state.p2pRate = p2p.rate || null;
+    } catch (e) { state.p2pRate = null; }
+    updateBuyUsdtEq();
     renderTicker();
+  }
+
+  // USDT value of the PKR amount typed in the Buy XP form, at the live
+  // P2P rate. Informational only — the purchase flow is unchanged.
+  function updateBuyUsdtEq() {
+    const el = $('buyUsdtEq');
+    if (!el) return;
+    if (!state.p2pRate) { el.textContent = ''; return; }
+    const pkr = parseFloat($('buyPkr').value);
+    if (!pkr || pkr <= 0) { el.textContent = '≈ $— USDT at the live P2P rate (Rs ' + fmt(state.p2pRate) + ' / USDT)'; return; }
+    el.textContent = '≈ $' + fmt(pkr / state.p2pRate) + ' USDT at the live P2P rate (Rs ' + fmt(state.p2pRate) + ' / USDT)';
   }
 
   // ---------- live ticker (demo-style scrolling bar) ----------
@@ -592,6 +617,7 @@
       loadMe();
     } catch (e) { msg(errText(e), false); }
   });
+  $('buyPkr').addEventListener('input', updateBuyUsdtEq);
   $('buyBtn').addEventListener('click', async () => {
     try {
       await api('/api/token-purchase', { method: 'POST', body: { amountXp: $('buyAmount').value, amountPkr: $('buyPkr').value, method: $('buyMethod').value, receiptRef: $('buyReceipt').value } });
@@ -916,7 +942,7 @@
     sessionStorage.removeItem('xp_owner_token');
     $('ownerBody').style.display = 'none';
     $('ownerLoginBox').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3'].forEach((id) => { $(id).style.display = 'none'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4'].forEach((id) => { $(id).style.display = 'none'; });
     show('home');
   });
   $('ownerRefreshBtn').addEventListener('click', openOwner);
@@ -924,7 +950,7 @@
   async function openOwner() {
     $('ownerLoginBox').style.display = 'none';
     $('ownerBody').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3'].forEach((id) => { $(id).style.display = 'block'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4'].forEach((id) => { $(id).style.display = 'block'; });
     try {
       const d = await api('/api/owner/overview', { owner: true });
       const c = d.counts;
@@ -939,6 +965,23 @@
       $('oTodayXp').textContent = fmt(tw.sentXp) + ' XP';
       $('oTodayUsd').textContent = '$' + fmt(tw.sentUsd);
       $('oTodayPend').textContent = tw.pendingCount;
+      // PKR -> USDT tracker: today's PKR received (approved purchases),
+      // the live P2P rate, and the USDT value of that PKR.
+      const todayPkr = d.todayPkrReceived || 0;
+      $('oTodayPkr').textContent = fmt(todayPkr) + ' PKR';
+      let p2pRate = null;
+      try {
+        const p2p = await api('/api/p2p-rate');
+        p2pRate = p2p.rate || null;
+        $('oP2pRate').textContent = p2pRate ? ('Rs ' + fmt(p2pRate) + ' / USDT' + (p2p.stale ? ' (stale)' : '')) : 'Rate unavailable';
+      } catch (e) { $('oP2pRate').textContent = 'Rate unavailable'; }
+      $('oTodayUsdt').textContent = (p2pRate && todayPkr > 0) ? ('≈ $' + fmt(todayPkr / p2pRate)) : '—';
+      if (p2pRate && !$('convRate').value) $('convRate').value = p2pRate;
+      try {
+        const conv = await api('/api/owner/pkr-usdt', { owner: true });
+        $('convList').innerHTML = conv.conversions.length ? '<ul class="list">' + conv.conversions.map((x) =>
+          '<li><span>' + esc(x.exchange) + ' • ' + esc(x.reference || '—') + '<br><span class="muted">' + new Date(x.created_at).toLocaleString() + '</span></span><b>' + fmt(x.pkr_amount) + ' PKR → $' + fmt(x.usdt_amount) + ' (Rs ' + fmt(x.rate_pkr_per_usdt) + ')</b></li>').join('') + '</ul>' : '<p class="muted">No conversions recorded yet.</p>';
+      } catch (e) { $('convList').innerHTML = '<p class="muted">Could not load conversions.</p>'; }
       $('itAccount').innerHTML = '<option value="">Pick an account…</option>' +
         d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + ' • ' + esc(a.referral_code) + '</option>').join('');
       $('ownerCodes').innerHTML = d.pendingCodes.length ? d.pendingCodes.map((x) => {
@@ -1027,6 +1070,42 @@
     try {
       await api('/api/owner/issue-tokens', { owner: true, method: 'POST', body: { email: $('itEmail').value, amount: $('itAmount').value, wallet: $('itWallet').value, note: $('itNote').value } });
       msg('XP issued.');
+      openOwner();
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- PKR -> USDT conversion record ----------
+  $('convBtn').addEventListener('click', async () => {
+    try {
+      await api('/api/owner/pkr-usdt', { owner: true, method: 'POST', body: { pkrAmount: $('convPkr').value, usdtAmount: $('convUsdt').value, rate: $('convRate').value, exchange: $('convExchange').value, reference: $('convRef').value } });
+      msg('Conversion recorded.');
+      openOwner();
+    } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- Profit distribution (preview first, then distribute) ----------
+  let profitPreviewKey = null;
+  function profitInputsChanged() {
+    profitPreviewKey = null;
+    $('profitPreview').textContent = '';
+    $('profitDistBtn').disabled = true;
+  }
+  ['profitPct', 'profitBasis', 'profitNote'].forEach((id) => $(id).addEventListener('input', profitInputsChanged));
+  $('profitPreviewBtn').addEventListener('click', async () => {
+    try {
+      const d = await api('/api/owner/profit-preview?percentage=' + encodeURIComponent($('profitPct').value) + '&basis=' + encodeURIComponent($('profitBasis').value), { owner: true });
+      $('profitPreview').textContent = 'This will pay ' + fmt(d.totalXp) + ' XP to ' + d.count + ' members.';
+      profitPreviewKey = $('profitPct').value + '|' + $('profitBasis').value + '|' + $('profitNote').value;
+      $('profitDistBtn').disabled = false;
+    } catch (e) { msg(errText(e), false); }
+  });
+  $('profitDistBtn').addEventListener('click', async () => {
+    if (!profitPreviewKey) { msg('Show the preview first.', false); return; }
+    try {
+      const d = await api('/api/owner/distribute-profit', { owner: true, method: 'POST', body: { percentage: $('profitPct').value, basis: $('profitBasis').value, note: $('profitNote').value } });
+      msg('Profit distributed: ' + fmt(d.totalXp) + ' XP to ' + d.distributedCount + ' members.');
+      profitPreviewKey = null;
+      $('profitDistBtn').disabled = true;
       openOwner();
     } catch (e) { msg(errText(e), false); }
   });

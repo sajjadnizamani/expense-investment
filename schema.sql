@@ -72,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE TABLE IF NOT EXISTS token_ledger (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_rejected | withdrawal_in | withdrawal_fee | clawback | milestone_payout
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_rejected | withdrawal_in | withdrawal_fee | clawback | milestone_payout | profit_share
   amount NUMERIC(18,2) NOT NULL,
   wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
   balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
@@ -82,6 +82,22 @@ CREATE TABLE IF NOT EXISTS token_ledger (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_account ON token_ledger(account_id, created_at DESC);
+
+-- PKR -> USDT conversions (owner-side tracker). Members pay the owner in
+-- PKR (JazzCash / Easypaisa / bank) when they buy XP; the owner converts
+-- that PKR to USDT on Binance/Bitget P2P himself (no automatic route
+-- exists) and records each conversion here: how much PKR went in, how
+-- much USDT came out, at which rate, on which exchange, with a reference.
+CREATE TABLE IF NOT EXISTS pkr_usdt_conversions (
+  id SERIAL PRIMARY KEY,
+  pkr_amount NUMERIC(18,2) NOT NULL,
+  usdt_amount NUMERIC(18,2) NOT NULL,
+  rate_pkr_per_usdt NUMERIC(18,2) NOT NULL,
+  exchange TEXT NOT NULL DEFAULT 'binance', -- binance | bitget
+  reference TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_conv_created ON pkr_usdt_conversions(created_at DESC);
 
 -- Notification read-state (2026-12-06): one row per account — the time
 -- the member last marked all notifications seen. The feed itself is
