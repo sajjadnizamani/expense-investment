@@ -1239,6 +1239,18 @@ async function main() {
     const remToken = r.data.token;
     r = await call('GET', '/api/me', null, remToken);
     ok('/me reports the wallet value in USDT (100 x 1.3333)', r.status === 200 && r.data.remainingUsdt === 133.33);
+    // (e) Old-shape price cache migration: a fresh row cached before the
+    // formula change ({ xpPkr, cnyPkr }, no xpUsdt/xpEur) must be
+    // refreshed from the live feed, not served as-is (the frontend
+    // would show "—" for the price). If the feed itself is down, the
+    // response must still be flagged stale rather than faked.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('xp', '{"xpPkr":66.47,"cnyPkr":41.47}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    r = await call('GET', '/api/token-price');
+    ok('old-shape price cache is refreshed to the new shape', r.status === 200 && ((r.data.xpUsdt === null && r.data.stale === true) || (r.data.xpUsdt > 1 && r.data.xpUsdt < 2 && r.data.xpEur > 1 && r.data.xpEur < 2 && r.data.cnyPkr === undefined)));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

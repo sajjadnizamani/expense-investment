@@ -106,7 +106,13 @@ function xpValuesFromRates(rates) {
 // xpPkr = 5 x rates.PKR (internal only — the site displays EUR/USDT/BTC).
 async function getXpPrice(pool) {
   const cached = await getCached(pool, 'xp', 3600);
-  if (cached && cached.ageSec < 3600) {
+  // Shape migration (2026-12-06): rows cached before the formula change
+  // carry { xpPkr, cnyPkr } and no xpUsdt/xpEur. A fresh old-shape row
+  // must NOT be served as-is (the frontend would show "—" for the
+  // price) — fall through to a live fetch, which overwrites the row
+  // with the new shape.
+  const freshNewShape = cached && cached.ageSec < 3600 && cached.value.xpUsdt && cached.value.xpEur;
+  if (freshNewShape) {
     await sampleXpPrice(pool, cached.value.xpPkr);
     return { ...cached.value, stale: false, updatedAt: cached.updatedAt };
   }
