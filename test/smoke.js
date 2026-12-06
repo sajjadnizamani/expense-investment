@@ -1157,7 +1157,7 @@ async function main() {
     ok('landing has the live game previews', home8.includes('id="gamePreviews"') && home8.includes('id="tradePreviewChart"') && home8.includes('id="cbPreview"') && home8.includes('PREVIEW') && home8.includes('login to play for real XP') && home8.includes('login to trade for real'));
     // (c) Frontend logic: live arrow, previews, demo labelling.
     const appJs8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
-    ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'"));
+    ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'") && appJs8.includes('chg === 0'));
     ok('hero chart draws the live price line + sample-count bars', appJs8.includes('drawTradePreview') && appJs8.includes('startCbPreview') && appJs8.includes('Activity bars'));
     ok('code breaker preview is a labelled scripted demo', appJs8.includes('Demo secret 4729') && appJs8.includes('scripted preview, no XP involved'));
 

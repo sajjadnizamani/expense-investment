@@ -349,7 +349,8 @@
   function heroChange() {
     const chg = state.xp && state.xp.xp24hChangePct;
     if (chg === null || chg === undefined) return { dir: 'flat', pct: null, text: '24h change: —', cls: '' };
-    const up = chg >= 0;
+    if (chg === 0) return { dir: 'flat', pct: 0, text: '24h change: 0%', cls: '' }; // flat market: a dash, never an up arrow
+    const up = chg > 0;
     return { dir: up ? 'up' : 'down', pct: chg, text: '24h change: ' + (up ? '▲ +' : '▼ ') + fmt(chg) + '%', cls: up ? 'g' : 'r' };
   }
   function updateHeroBadge() {
