@@ -148,6 +148,7 @@
       const home24 = $('homeXp24h');
       home24.textContent = chgTxt;
       home24.className = chgCls;
+      updateHeroBadge(); // live 24h change badge next to the hero headline
       $('tXp24hHL').textContent = (xp.xp24hHigh !== null && xp.xp24hHigh !== undefined)
         ? fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR' : '—';
       const t24 = $('tXp24h');
@@ -250,8 +251,8 @@
     const pad = (hi - lo) * 0.12 || 1;
     return { lo: lo - pad, hi: hi + pad, W: cv.width, H: cv.height };
   }
-  function drawXpChart(candles, current) {
-    const cv = $('xpChart');
+  function drawXpChart(candles, current, cv) {
+    cv = cv || $('xpChart');
     if (!cv) return;
     const ctx = cv.getContext('2d');
     const { lo, hi, W, H } = chartScale(cv, candles || [], current);
@@ -335,10 +336,29 @@
     }
   }
 
-  // ---------- hero chart (landing): live XP candles + rising green arrow ----------
+  // ---------- hero chart (landing): live XP candles + LIVE 24h change arrow ----------
   // Only real sampled candles are drawn; with no history yet it shows the
-  // live price line and the rising arrow — never fabricated candles.
+  // live price line. The arrow is NOT a decoration: it points UP when the
+  // real 24h XP change (GET /api/token-price) is positive and DOWN when it
+  // is negative, coloured green/red to match. Lower bars show how many
+  // live prices were sampled in each bucket — real sample counts, never
+  // fabricated volume. Never fabricated candles.
   let heroTick = 0;
+  const reducedMotion = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  // The live 24h change, from GET /api/token-price only.
+  function heroChange() {
+    const chg = state.xp && state.xp.xp24hChangePct;
+    if (chg === null || chg === undefined) return { dir: 'flat', pct: null, text: '24h change: —', cls: '' };
+    const up = chg >= 0;
+    return { dir: up ? 'up' : 'down', pct: chg, text: '24h change: ' + (up ? '▲ +' : '▼ ') + fmt(chg) + '%', cls: up ? 'g' : 'r' };
+  }
+  function updateHeroBadge() {
+    const b = $('heroChangeBadge');
+    if (!b) return;
+    const c = heroChange();
+    b.textContent = c.text;
+    b.className = 'change-badge' + (c.cls ? ' ' + c.cls : '');
+  }
   function drawHeroChart(candles) {
     const cv = $('heroChart');
     if (!cv) return;
@@ -347,57 +367,168 @@
     ctx.clearRect(0, 0, W, H);
     const price = state.xp && state.xp.xpPkr;
     const list = (candles || []).slice(-24);
+    const plotX0 = 48, plotW = W - plotX0, plotTop = 34, plotBottom = 140, volTop = 148, volBottom = 178;
+    const tf = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     if (list.length >= 2) {
       const { lo, hi } = chartScale(cv, list, price);
-      const y = (v) => H - 30 - ((v - lo) / (hi - lo)) * (H - 60);
-      const bw = W / list.length;
+      const y = (v) => plotTop + (1 - (v - lo) / (hi - lo)) * (plotBottom - plotTop);
+      // Gridlines + price labels (left margin).
+      ctx.font = '10px sans-serif';
+      for (let i = 0; i <= 3; i++) {
+        const v = lo + ((hi - lo) * i) / 3;
+        const yy = y(v);
+        ctx.strokeStyle = 'rgba(255,255,255,.10)';
+        ctx.beginPath(); ctx.moveTo(plotX0, yy); ctx.lineTo(W, yy); ctx.stroke();
+        ctx.fillStyle = 'rgba(255,255,255,.6)';
+        ctx.textAlign = 'right';
+        ctx.fillText(fmt(v), plotX0 - 6, yy + 3);
+        ctx.textAlign = 'left';
+      }
+      const bw = plotW / list.length;
+      // Activity bars: how many live prices were sampled in each bucket.
+      let maxN = 1;
+      list.forEach((c) => { maxN = Math.max(maxN, c.n || 1); });
       list.forEach((c, i) => {
-        const x = i * bw + bw / 2;
+        const x = plotX0 + i * bw + bw / 2;
         const up = c.c >= c.o;
         ctx.strokeStyle = up ? '#00c853' : '#ff5252';
         ctx.fillStyle = up ? '#00c853' : '#ff5252';
         ctx.beginPath(); ctx.moveTo(x, y(c.h)); ctx.lineTo(x, y(c.l)); ctx.stroke();
         const top = y(Math.max(c.o, c.c)), hgt = Math.max(2, Math.abs(y(c.o) - y(c.c)));
         ctx.fillRect(x - Math.max(2, bw * 0.26), top, Math.max(4, bw * 0.52), hgt);
+        const bh = Math.max(3, ((c.n || 1) / maxN) * (volBottom - volTop));
+        ctx.globalAlpha = 0.55;
+        ctx.fillRect(x - Math.max(2, bw * 0.26), volBottom - bh, Math.max(4, bw * 0.52), bh);
+        ctx.globalAlpha = 1;
       });
+      // Live price line.
+      if (price) {
+        ctx.strokeStyle = '#4da3ff';
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(plotX0, y(price)); ctx.lineTo(W, y(price)); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = '#4da3ff';
+        ctx.font = '11px sans-serif';
+        ctx.fillText(fmt(price), plotX0 + 4, y(price) - 4);
+      }
+      // Time axis.
+      ctx.fillStyle = 'rgba(255,255,255,.6)';
+      ctx.font = '11px sans-serif';
+      ctx.fillText(tf(new Date(list[0].t)), plotX0 + 2, H - 6);
+      ctx.fillText(tf(new Date(list[list.length - 1].t)), W - 44, H - 6);
     } else if (price) {
       ctx.strokeStyle = '#00c853';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(0, H - 40);
-      ctx.lineTo(W, H - 40);
+      ctx.moveTo(plotX0, plotBottom);
+      ctx.lineTo(W, plotBottom);
       ctx.stroke();
       ctx.lineWidth = 1;
-      ctx.fillStyle = '#5a6b7c';
+      ctx.fillStyle = 'rgba(255,255,255,.75)';
       ctx.font = '12px sans-serif';
-      ctx.fillText('Live XP price: ' + fmt(price) + ' PKR', 10, 18);
+      ctx.fillText('Live XP price: ' + fmt(price) + ' PKR', plotX0 + 4, plotTop + 12);
     }
-    // Rising green arrow, gently bobbing (lightweight animation).
-    const bob = Math.sin(heroTick * 0.6) * 4;
-    const ax = W - 70, ay = 46 + bob;
-    ctx.strokeStyle = '#00c853';
-    ctx.fillStyle = '#00c853';
-    ctx.lineWidth = 5;
+    // LIVE 24h change arrow (top-right, above the plot): direction and
+    // colour come from the real 24h change — never a fixed decoration.
+    const c = heroChange();
+    const bob = reducedMotion() ? 0 : Math.sin(heroTick * 0.6) * 3;
+    const ax = W - 46, ay = 20 + bob;
     ctx.lineCap = 'round';
-    ctx.beginPath();
-    ctx.moveTo(ax - 26, ay + 22);
-    ctx.lineTo(ax, ay - 6);
-    ctx.lineTo(ax + 26, ay - 22);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(ax + 26, ay - 22);
-    ctx.lineTo(ax + 12, ay - 20);
-    ctx.lineTo(ax + 24, ay - 6);
-    ctx.closePath();
-    ctx.fill();
+    if (c.dir === 'flat') {
+      ctx.strokeStyle = '#8fa3b8';
+      ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(ax - 22, ay); ctx.lineTo(ax + 22, ay); ctx.stroke();
+    } else {
+      const up = c.dir === 'up';
+      const col = up ? '#00c853' : '#ff5252';
+      ctx.strokeStyle = col;
+      ctx.fillStyle = col;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      if (up) { ctx.moveTo(ax - 22, ay + 14); ctx.lineTo(ax + 14, ay - 12); }
+      else { ctx.moveTo(ax - 22, ay - 14); ctx.lineTo(ax + 14, ay + 12); }
+      ctx.stroke();
+      // Arrow head at the tip.
+      ctx.beginPath();
+      if (up) { ctx.moveTo(ax + 14, ay - 12); ctx.lineTo(ax + 6, ay + 1); ctx.lineTo(ax - 1, ay - 9); }
+      else { ctx.moveTo(ax + 14, ay + 12); ctx.lineTo(ax + 6, ay - 1); ctx.lineTo(ax - 1, ay + 9); }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.font = 'bold 13px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText((up ? '+' : '') + fmt(c.pct) + '%', ax - 30, ay + 5);
+      ctx.textAlign = 'left';
+    }
     ctx.lineWidth = 1;
   }
+
+  // ---------- landing game previews ----------
+  // Trade XP preview: the SAME terminal chart renderer, fed with the same
+  // real sampled candles — a live preview, not a playable game. Login is
+  // still required to open a position.
+  function drawTradePreview() {
+    const cv = $('tradePreviewChart');
+    if (!cv) return;
+    drawXpChart(state.heroCandles || [], state.xp && state.xp.xpPkr, cv);
+    const note = $('tradePreviewNote');
+    if (note) {
+      note.textContent = (state.heroCandles && state.heroCandles.length >= 2)
+        ? 'Live XP candles from prices sampled by this server.'
+        : 'Collecting live XP prices — candles appear as history grows.';
+    }
+  }
+  // Code Breaker demo preview: a FIXED scripted round (secret 4729) that
+  // cycles forever. It is labelled a demo on the page: no stake, no XP,
+  // no server call — never a real game or a real win.
+  const CB_PREVIEW_ROWS = [
+    { guess: '1234', exact: 0, partial: 2 },
+    { guess: '4781', exact: 2, partial: 0 },
+    { guess: '4729', exact: 4, partial: 0, solved: true },
+  ];
+  let cbPreviewStep = 0, cbPreviewTimer = null;
+  function renderCbPreview() {
+    const el = $('cbPreview');
+    if (!el) return;
+    const rows = CB_PREVIEW_ROWS.slice(0, cbPreviewStep + 1);
+    el.innerHTML = rows.map((r) => '<li><span class="cb-digits">' + r.guess.split('').join(' ') + '</span><b>' +
+      (r.solved ? 'SOLVED — demo win 5x' : r.exact + ' exact • ' + r.partial + ' partial') + '</b></li>').join('') +
+      '<li class="muted"><span>Demo secret 4729 — scripted preview, no XP involved.</span></li>';
+  }
+  function startCbPreview() {
+    if (cbPreviewTimer || !$('cbPreview')) return;
+    if (reducedMotion()) { cbPreviewStep = CB_PREVIEW_ROWS.length - 1; renderCbPreview(); return; }
+    cbPreviewStep = 0;
+    renderCbPreview();
+    cbPreviewTimer = setInterval(() => {
+      cbPreviewStep = (cbPreviewStep + 1) % CB_PREVIEW_ROWS.length;
+      renderCbPreview();
+    }, 2400);
+  }
   function startHeroAnim() {
+    drawHeroChart(state.heroCandles);
+    drawTradePreview();
+    startCbPreview();
+    if (reducedMotion()) return; // one static frame; no animation
     setInterval(() => {
       heroTick += 1;
       if (state.heroCandles !== undefined) drawHeroChart(state.heroCandles);
+      drawTradePreview();
     }, 1200);
   }
+  // Landing CTAs: Start earning scrolls to the registration form; the
+  // preview buttons open the real views (games still need login).
+  $('startEarningBtn').addEventListener('click', () => {
+    if (!state.account) {
+      $('loginBox').style.display = 'none';
+      $('registerBox').style.display = 'block';
+      $('accountChip').style.display = 'none';
+      $('authTitle').textContent = 'Register';
+    }
+    $('authCard').scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  });
+  $('openTradeBtn').addEventListener('click', () => show('trading'));
+  $('openCbBtn').addEventListener('click', () => show('codebreaker'));
 
   // ---------- auth ----------
   function setLoggedIn(account) {
@@ -731,6 +862,7 @@
       state.heroCandles = state.xpCandles;
       drawXpChart(state.xpCandles, d.currentPricePkr);
       drawHeroChart(state.xpCandles);
+      drawTradePreview();
       $('tNote').textContent = (d.candles && d.candles.length < 2)
         ? 'Candles are built from the XP price sampled by this server; history is still growing.'
         : 'Live XP candles from prices sampled by this server.' + (d.stale ? ' (showing last saved values)' : '');

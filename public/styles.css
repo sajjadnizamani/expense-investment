@@ -413,6 +413,20 @@ footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight:
 .hero-card .stat span { display: block; font-size: 11.5px; font-weight: 800; letter-spacing: .05em; text-transform: uppercase; color: #d8f5e6; }
 .hero-card .stat b { display: block; font-size: 17px; margin-top: 3px; color: #fff; }
 .hero-card .stat b.xp { color: #ffe066; }
+/* hero CTA row: live 24h change badge + Start earning button */
+.hero-cta { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+.hero-cta .btn { margin-top: 0; }
+.change-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: rgba(255, 255, 255, .16);
+  border: 1.5px solid rgba(255, 255, 255, .35);
+  color: #fff; border-radius: 999px; padding: 9px 14px;
+  font-weight: 800; font-size: 14px; white-space: nowrap;
+}
+.change-badge.g { background: rgba(0, 200, 83, .28); border-color: rgba(125, 255, 206, .65); color: #7dffce; }
+.change-badge.r { background: rgba(230, 57, 70, .28); border-color: rgba(255, 143, 163, .65); color: #ff8fa3; }
+/* Code Breaker demo preview: fixed scripted round, digits in mono */
+.cb-digits { font-family: 'JetBrains Mono', monospace; letter-spacing: 6px; font-weight: 700; font-size: 16px; }
 canvas.hero-chart { width: 100%; height: 200px; display: block; background: #07182b; border-radius: 14px; margin-top: 14px; }
 .tf-btn.active {
   background: linear-gradient(135deg, var(--green), var(--teal));

@@ -106,6 +106,9 @@ async function getUsdPkr(pool) {
 
 // XP price candles from real sampled prices.
 // tf = '15m' | '1h' | '1d'. Returns { tf, candles, historyGrowing }.
+// Each candle also carries n = how many live prices were sampled in
+// that bucket (a real activity count — the hero chart draws it as the
+// lower bars; it is NOT trade volume, and it is never labelled as such).
 const TF_MINUTES = { '15m': 15, '1h': 60, '1d': 1440 };
 async function getXpCandles(pool, tf) {
   const tfKey = TF_MINUTES[tf] ? tf : '15m';
@@ -118,11 +121,12 @@ async function getXpCandles(pool, tf) {
     const t = new Date(row.sampled_at).getTime();
     const key = Math.floor(t / bucketMs);
     const p = parseFloat(row.price_pkr);
-    if (!buckets.has(key)) buckets.set(key, { t: key * bucketMs, o: p, h: p, l: p, c: p });
+    if (!buckets.has(key)) buckets.set(key, { t: key * bucketMs, o: p, h: p, l: p, c: p, n: 0 });
     const b = buckets.get(key);
     b.h = Math.max(b.h, p);
     b.l = Math.min(b.l, p);
     b.c = p;
+    b.n += 1;
   }
   const candles = [...buckets.values()].sort((a, b) => a.t - b.t).slice(-96);
   return { tf: tfKey, candles, historyGrowing: candles.length < 4 };

@@ -59,10 +59,14 @@
     <div class="hero-grid">
       <div class="card hero-card">
         <p class="kicker">XP TOKEN NETWORK • LIVE PRICES</p>
-        <h2>Grow Your XP.<br>Trade Smart. <span class="hl">Earn Real Rewards.</span></h2>
-        <p>Turn your XP into profit — trade XP with leverage at live prices, spin the Lucky Wheel, crack the Code Breaker, and earn 10 XP for every friend who joins with your code.</p>
+        <h2>Trade XP. Earn Profit. <span class="hl">Withdraw in USDT.</span></h2>
+        <p>Buy XP at the live price, trade it with leverage up to 50x, play the Lucky Wheel and Code Breaker, and withdraw your profit in USDT to your Binance account.</p>
+        <div class="hero-cta">
+          <span class="change-badge" id="heroChangeBadge">24h change: —</span>
+          <button class="btn gold" id="startEarningBtn" type="button">Start earning ↓</button>
+        </div>
         <canvas class="hero-chart" id="heroChart" width="640" height="200"></canvas>
-        <p class="muted">Live XP candles, sampled by this server — watch the market climb.</p>
+        <p class="muted">Live XP candles from prices sampled by this server. Lower bars show how many prices were sampled in each bucket.</p>
         <div class="stats-strip">
           <div class="stat"><span>1 XP</span><b class="xp" id="homeXpPrice">—</b></div>
           <div class="stat"><span>1 XP (USD)</span><b id="homeXpUsd">—</b></div>
@@ -107,6 +111,25 @@
           <p class="muted" id="chipEmail"></p>
           <button class="btn ghost" id="logoutBtn">Logout</button>
         </div>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px" id="gamePreviews">
+      <div class="card">
+        <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
+        <h3>Trade XP — live preview <span class="badge gold">PREVIEW</span></h3>
+        <p class="muted">The real terminal chart, drawn from live XP prices sampled by this server. Watch it move, then open the terminal to trade.</p>
+        <canvas class="chart" id="tradePreviewChart" width="640" height="200"></canvas>
+        <p class="muted" id="tradePreviewNote">Loading live prices…</p>
+        <button class="btn" id="openTradeBtn" type="button">Open Trade XP</button>
+        <p class="muted">Preview only — login to trade for real.</p>
+      </div>
+      <div class="card">
+        <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg></div>
+        <h3>Code Breaker — preview <span class="badge gold">PREVIEW</span></h3>
+        <p class="muted">Watch a demo round play: guess the secret 4-digit code in 8 tries. Demo only — no XP involved, no real game.</p>
+        <ul class="list" id="cbPreview" aria-hidden="true"><li class="muted">Loading demo…</li></ul>
+        <button class="btn gold" id="openCbBtn" type="button">Play Code Breaker</button>
+        <p class="muted">Preview only — login to play for real XP.</p>
       </div>
     </div>
     <div class="grid" style="margin-top:16px">

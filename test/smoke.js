@@ -1131,6 +1131,36 @@ async function main() {
     const appJs7 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     ok('owner checkbox says "Direct ATM (15 XP fee)"', appJs7.includes('Direct ATM (15 XP fee)'));
 
+    // 24. Landing hero redesign (owner order 2026-12-06): the headline must
+    // state what members actually get, the arrow must follow the real 24h
+    // change (never a fixed decoration), the hero background is a trading
+    // scene built from real candles + real sample counts, and the games
+    // play as labelled previews on the front page.
+    // (a) Candle buckets carry a real sample count n.
+    await pool.query('DELETE FROM xp_prices');
+    await pool.query(
+      `INSERT INTO xp_prices (price_pkr, sampled_at) VALUES
+       (60, '2026-12-06T00:01:00Z'), (62, '2026-12-06T00:05:00Z'), (61, '2026-12-06T00:10:00Z'),
+       (63, '2026-12-06T00:16:00Z'), (65, '2026-12-06T00:20:00Z')`
+    );
+    r = await call('GET', '/api/xp-candles?timeframe=15m');
+    const cA24 = r.data.candles.find((c) => c.t === Date.parse('2026-12-06T00:00:00Z'));
+    const cB24 = r.data.candles.find((c) => c.t === Date.parse('2026-12-06T00:15:00Z'));
+    ok('candle buckets carry sample counts (n=3 then n=2)', r.status === 200 && !!cA24 && cA24.n === 3 && !!cB24 && cB24.n === 2);
+    ok('candle OHLC unchanged by the count field', cA24.o === 60 && cA24.h === 62 && cA24.l === 60 && cA24.c === 61);
+    // (b) Served landing HTML.
+    const home8 = await (await fetch(base + '/')).text();
+    ok('hero headline states what members get', home8.includes('Trade XP. Earn Profit.') && home8.includes('Withdraw in USDT.'));
+    ok('old motivational headline is gone', !home8.includes('Grow Your XP') && !home8.includes('Earn Real Rewards') && !home8.includes('watch the market climb'));
+    ok('hero has the live 24h change badge + Start earning button', home8.includes('id="heroChangeBadge"') && home8.includes('id="startEarningBtn"') && home8.includes('Start earning'));
+    ok('hero caption explains the sample-count bars', home8.includes('how many prices were sampled in each bucket'));
+    ok('landing has the live game previews', home8.includes('id="gamePreviews"') && home8.includes('id="tradePreviewChart"') && home8.includes('id="cbPreview"') && home8.includes('PREVIEW') && home8.includes('login to play for real XP') && home8.includes('login to trade for real'));
+    // (c) Frontend logic: live arrow, previews, demo labelling.
+    const appJs8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'"));
+    ok('hero chart draws the live price line + sample-count bars', appJs8.includes('drawTradePreview') && appJs8.includes('startCbPreview') && appJs8.includes('Activity bars'));
+    ok('code breaker preview is a labelled scripted demo', appJs8.includes('Demo secret 4729') && appJs8.includes('scripted preview, no XP involved'));
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();
