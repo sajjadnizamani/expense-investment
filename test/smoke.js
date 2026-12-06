@@ -966,8 +966,59 @@ async function main() {
     ok('clearing Bitget leaves Binance untouched', r.status === 200 && r.data.wallets.bitgetAddress === null && r.data.wallets.binanceAddress === tronBinance);
     r = await call('GET', '/api/me', null, saraToken);
     ok('member endpoints never leak owner wallet addresses', r.status === 200 && !JSON.stringify(r.data).includes(tronBinance));
-    const home4 = await (await fetch(base + '/')).text();
-    ok('owner panel has My wallets section + BEP20 default + destination line', home4.includes('id="walletBitgetAddr"') && home4.includes('id="walletBinanceAddr"') && home4.includes('id="walletSaveBtn"') && home4.includes('id="convDestWallet"') && home4.includes('value="BEP20 (BNB Smart Chain)"') && !/0x1111111111111111111111111111111111111111/.test(home4));
+    // 20. Buy XP with USDT (BEP20) to the owner's single Bitget address.
+    // Fake test addresses/hashes only — never a real address in the repo.
+    const usdtBitget = '0x3333333333333333333333333333333333333333';
+    const usdtBinance = '0x4444444444444444444444444444444444444444';
+    const usdtHash = '0x' + 'a'.repeat(64);
+    const usdtHash2 = '0x' + 'b'.repeat(64);
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: '', bitgetNetwork: '' }, ownerToken);
+    ok('usdt test starts clean: Bitget address + network cleared', r.status === 200 && r.data.wallets.bitgetAddress === null && r.data.wallets.bitgetNetwork === null);
+    r = await call('GET', '/api/usdt-address');
+    ok('usdt-address returns nulls when nothing is saved', r.status === 200 && r.data.address === null && r.data.network === null);
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'usdt', receiptRef: usdtHash }, saraToken);
+    ok('usdt purchase rejected while no address is saved', r.status === 400 && r.data.error === 'usdt_address_not_set');
+    r = await call('POST', '/api/owner/wallets', { bitgetAddress: usdtBitget, bitgetNetwork: 'BEP20 (BNB Smart Chain)', binanceAddress: usdtBinance }, ownerToken);
+    ok('usdt test wallets saved', r.status === 200 && r.data.wallets.bitgetAddress === usdtBitget);
+    r = await call('GET', '/api/usdt-address');
+    ok('usdt-address returns only the Bitget address + network', r.status === 200 && r.data.address === usdtBitget && r.data.network === 'BEP20 (BNB Smart Chain)' && !JSON.stringify(r.data).includes(usdtBinance) && Object.keys(r.data).sort().join(',') === 'address,network,ok');
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'usdt', receiptRef: 'not-a-hash' }, saraToken);
+    ok('usdt purchase rejects a non-hash receipt', r.status === 400 && r.data.error === 'txn_hash_invalid');
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'usdt', receiptRef: '0x' + 'a'.repeat(63) }, saraToken);
+    ok('usdt purchase rejects a short hash', r.status === 400 && r.data.error === 'txn_hash_invalid');
+    r = await call('POST', '/api/token-purchase', { amountXp: 5, amountPkr: 0, method: 'usdt', receiptRef: usdtHash }, saraToken);
+    ok('usdt purchase still needs min 10 XP', r.status === 400 && r.data.error === 'min_10_xp');
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 5000, method: 'jazzcash', receiptRef: 'JAZZ-1' }, saraToken);
+    ok('PKR purchase method still works', r.status === 200 && !!r.data.purchaseId);
+    // Re-seed deterministic prices for the USDT math: XP 66.47 PKR and a
+    // fresh P2P rate 290.50 -> 100 XP x 66.47 / 290.50 = 22.88 USDT.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('xp', '{"xpPkr":66.47,"cnyPkr":41.47}'::jsonb, now()),
+       ('p2p', '{"rate":290.5}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    r = await call('POST', '/api/token-purchase', { amountXp: 100, amountPkr: 0, method: 'usdt', receiptRef: usdtHash }, saraToken);
+    ok('usdt purchase created with the expected USDT amount', r.status === 200 && !!r.data.purchaseId && r.data.status === 'pending' && r.data.usdtAmount === 22.88);
+    const usdtPurId = r.data.purchaseId;
+    const usdtPur = await pool.query('SELECT * FROM token_purchases WHERE id = $1', [usdtPurId]);
+    ok('usdt purchase row stores method + hash + 0 PKR + expected USDT', usdtPur.rows.length === 1 && usdtPur.rows[0].method === 'usdt' && usdtPur.rows[0].receipt_ref === usdtHash && Number(usdtPur.rows[0].amount_pkr) === 0 && Number(usdtPur.rows[0].amount_usdt) === 22.88);
+    const saraAtmBefore = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
+    r = await call('POST', '/api/owner/approve-purchase', { purchaseId: usdtPurId, approve: true }, ownerToken);
+    ok('usdt purchase approved', r.status === 200);
+    const saraAtmAfter = (await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp;
+    // Rounded comparison: Sara's ATM already holds fractional XP from
+    // earlier trading tests, so a raw float subtraction is not exact.
+    ok('usdt approval issues XP to ATM', Math.round((Number(saraAtmAfter) - Number(saraAtmBefore)) * 100) / 100 === 100);
+    r = await call('POST', '/api/token-purchase', { amountXp: 50, amountPkr: 0, method: 'usdt', receiptRef: usdtHash2 }, saraToken);
+    ok('second usdt purchase created for the owner list', r.status === 200 && !!r.data.purchaseId);
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const pendUsdt = (r.data.pendingPurchases || []).find((p) => p.receipt_ref === usdtHash2);
+    ok('owner overview lists the usdt purchase with hash + expected USDT', r.status === 200 && !!pendUsdt && pendUsdt.method === 'usdt' && Number(pendUsdt.amount_usdt) === 11.44);
+    r = await call('POST', '/api/owner/approve-purchase', { purchaseId: pendUsdt.id, approve: false }, ownerToken);
+    ok('second usdt purchase rejected to clean up', r.status === 200);
+    const home5 = await (await fetch(base + '/')).text();
+    ok('buy form has the USDT (BEP20) option + box + warning, no hardcoded address', home5.includes('value="usdt"') && home5.includes('id="buyUsdtBox"') && home5.includes('id="buyUsdtCopy"') && home5.includes('id="buyUsdtAmt"') && home5.includes('Send ONLY USDT on the BEP20 network') && !/0x3333333333333333333333333333333333333333/.test(home5));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

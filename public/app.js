@@ -11,6 +11,8 @@
     me: null,
     xp: null,
     p2pRate: null,
+    usdtAddr: null,
+    usdtLoaded: false,
     wheelPick: null,
   };
 
@@ -84,6 +86,8 @@
         usdt_amount_invalid: 'Enter a USDT amount more than 0.',
         rate_invalid: 'Enter a rate more than 0.',
         exchange_invalid: 'Pick Binance or Bitget.',
+        txn_hash_invalid: 'Enter a valid transaction hash (0x followed by 64 hex characters).',
+        usdt_address_not_set: 'USDT payments are not set up yet — the owner has not saved a deposit address.',
       };
       return map[e.error] || e.error;
     }
@@ -162,6 +166,7 @@
       state.p2pRate = p2p.rate || null;
     } catch (e) { state.p2pRate = null; }
     updateBuyUsdtEq();
+    updateBuyUsdtBox();
     renderTicker();
   }
 
@@ -174,6 +179,46 @@
     const pkr = parseFloat($('buyPkr').value);
     if (!pkr || pkr <= 0) { el.textContent = '≈ $— USDT at the live P2P rate (Rs ' + fmt(state.p2pRate) + ' / USDT)'; return; }
     el.textContent = '≈ $' + fmt(pkr / state.p2pRate) + ' USDT at the live P2P rate (Rs ' + fmt(state.p2pRate) + ' / USDT)';
+  }
+
+  // USDT (BEP20) payment box: the owner's single saved Bitget deposit
+  // address. Amount to send = XP x live XP price (PKR) / live P2P rate.
+  // The address is fetched once from the public /api/usdt-address
+  // endpoint (a receiving address is meant to be shared) and cached.
+  const TXN_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
+  async function loadUsdtAddress() {
+    if (state.usdtLoaded) return state.usdtAddr;
+    try {
+      state.usdtAddr = await api('/api/usdt-address');
+    } catch (e) { state.usdtAddr = null; }
+    state.usdtLoaded = true;
+    return state.usdtAddr;
+  }
+  async function updateBuyUsdtBox() {
+    const box = $('buyUsdtBox');
+    if (!box) return;
+    const isUsdt = $('buyMethod').value === 'usdt';
+    box.hidden = !isUsdt;
+    $('buyPkrLabel').hidden = isUsdt;
+    $('buyPkr').hidden = isUsdt;
+    $('buyUsdtEq').hidden = isUsdt;
+    $('buyReceiptLabel').textContent = isUsdt ? 'Transaction hash (BscScan)' : 'Receipt / transaction reference';
+    $('buyReceipt').placeholder = isUsdt ? '0x... (64 hex characters)' : 'Trx ID or receipt no.';
+    if (!isUsdt) return;
+    const d = await loadUsdtAddress();
+    if (!d || !d.address) {
+      $('buyUsdtAddr').textContent = 'USDT payments are not set up yet.';
+      $('buyUsdtAmt').textContent = '—';
+      $('buyUsdtCopy').disabled = true;
+      return;
+    }
+    $('buyUsdtAddr').textContent = d.address;
+    $('buyUsdtNet').textContent = d.network || 'BEP20 (BNB Smart Chain)';
+    $('buyUsdtCopy').disabled = false;
+    const xp = parseFloat($('buyAmount').value);
+    if (!xp || xp < 10) { $('buyUsdtAmt').textContent = 'Enter an XP amount (min 10).'; return; }
+    if (!state.xp || !state.xp.xpPkr || !state.p2pRate) { $('buyUsdtAmt').textContent = 'Price unavailable right now — try again in a minute.'; return; }
+    $('buyUsdtAmt').textContent = '$' + fmt((xp * state.xp.xpPkr) / state.p2pRate) + ' USDT (Rs ' + fmt(state.p2pRate) + ' / USDT)';
   }
 
   // ---------- live ticker (demo-style scrolling bar) ----------
@@ -618,10 +663,25 @@
     } catch (e) { msg(errText(e), false); }
   });
   $('buyPkr').addEventListener('input', updateBuyUsdtEq);
+  $('buyMethod').addEventListener('change', updateBuyUsdtBox);
+  $('buyAmount').addEventListener('input', updateBuyUsdtBox);
+  $('buyUsdtCopy').addEventListener('click', async () => {
+    const d = state.usdtAddr;
+    if (!d || !d.address) return;
+    try { await navigator.clipboard.writeText(d.address); msg('Address copied.'); }
+    catch (e) { msg('Copy failed — long-press the address to copy it.', false); }
+  });
   $('buyBtn').addEventListener('click', async () => {
     try {
-      await api('/api/token-purchase', { method: 'POST', body: { amountXp: $('buyAmount').value, amountPkr: $('buyPkr').value, method: $('buyMethod').value, receiptRef: $('buyReceipt').value } });
-      msg('Purchase submitted. XP is issued to your ATM after the owner verifies the payment.');
+      const method = $('buyMethod').value;
+      if (method === 'usdt') {
+        if (!state.usdtAddr || !state.usdtAddr.address) { msg(errText({ error: 'usdt_address_not_set' }), false); return; }
+        if (!TXN_HASH_RE.test($('buyReceipt').value.trim())) { msg(errText({ error: 'txn_hash_invalid' }), false); return; }
+      }
+      const d = await api('/api/token-purchase', { method: 'POST', body: { amountXp: $('buyAmount').value, amountPkr: method === 'usdt' ? 0 : $('buyPkr').value, method, receiptRef: $('buyReceipt').value } });
+      msg(method === 'usdt' && d.usdtAmount
+        ? 'Purchase submitted — send $' + fmt(d.usdtAmount) + ' USDT to the address above, then the owner verifies it on BscScan. XP is issued to your ATM after verification.'
+        : 'Purchase submitted. XP is issued to your ATM after the owner verifies the payment.');
     } catch (e) { msg(errText(e), false); }
   });
 
@@ -1041,7 +1101,14 @@
         });
       });
       $('ownerPurchases').innerHTML = d.pendingPurchases.length ? d.pendingPurchases.map((p) => {
-        return '<div class="kv"><span><b>' + esc(p.name) + '</b> • ' + fmt(p.amount_xp) + ' XP • ' + esc(p.method) + ' • ' + esc(p.receipt_ref || '') + '</span>' +
+        // USDT purchases: the receipt is a BscScan transaction hash —
+        // link it so the owner can verify the real transfer (and compare
+        // it with the expected USDT amount) before approving.
+        const methodLabel = p.method === 'usdt' ? 'USDT (BEP20)' : p.method;
+        const refHtml = (p.method === 'usdt' && p.receipt_ref)
+          ? '<a href="https://bscscan.com/tx/' + esc(p.receipt_ref) + '" target="_blank" rel="noopener">Verify on BscScan</a>' + (p.amount_usdt ? ' • expected $' + fmt(p.amount_usdt) + ' USDT' : '')
+          : esc(p.receipt_ref || '');
+        return '<div class="kv"><span><b>' + esc(p.name) + '</b> • ' + fmt(p.amount_xp) + ' XP • ' + esc(methodLabel) + ' • ' + refHtml + '</span>' +
           '<span><button class="btn" data-approve-pur="' + p.id + '">Approve</button> <button class="btn red" data-reject-pur="' + p.id + '">Reject</button></span></div>';
       }).join('') : '<p class="muted">No pending purchases.</p>';
       document.querySelectorAll('[data-approve-pur]').forEach((el) => el.addEventListener('click', async () => {

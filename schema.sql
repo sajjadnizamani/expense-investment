@@ -133,12 +133,16 @@ CREATE TABLE IF NOT EXISTS token_purchases (
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
   amount_xp NUMERIC(18,2) NOT NULL,
   amount_pkr NUMERIC(18,2) NOT NULL DEFAULT 0,
-  method TEXT NOT NULL DEFAULT 'jazzcash', -- jazzcash | easypaisa | bank
+  method TEXT NOT NULL DEFAULT 'jazzcash', -- jazzcash | easypaisa | bank | usdt
   receipt_ref TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'pending', -- pending | approved | rejected
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   decided_at TIMESTAMPTZ
 );
+-- Expected USDT for a 'usdt' purchase (XP x live XP price / live P2P
+-- rate, at submit time) so the owner can compare it with the real
+-- transfer on BscScan at approval. NULL for PKR purchases.
+ALTER TABLE token_purchases ADD COLUMN IF NOT EXISTS amount_usdt NUMERIC(18,2);
 
 CREATE TABLE IF NOT EXISTS withdrawals (
   id SERIAL PRIMARY KEY,

@@ -205,10 +205,14 @@ Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /approve-withdrawal`, `POST /reject-withdrawal`,
 `POST /suspend`, `POST /clawback`, `POST /mark-milestone-paid`,
 `POST /unblock`, `POST /verify-now`, `POST /pkr-usdt`,
-`GET /pkr-usdt`, `GET /profit-preview`, `POST /distribute-profit`.
+`GET /pkr-usdt`, `GET /profit-preview`, `POST /distribute-profit`,
+`GET /wallets`, `POST /wallets`.
 
 Public: `GET /api/p2p-rate` — live Binance P2P USDT/PKR best BUY rate
 (cached 5 minutes, stale flag when unreachable).
+`GET /api/usdt-address` — the owner's single saved Bitget USDT deposit
+address + network (a receiving address is meant to be shared publicly;
+it returns nothing else owner-related, and nulls when unset).
 
 ## Honest limits of this build
 
@@ -225,9 +229,19 @@ Public: `GET /api/p2p-rate` — live Binance P2P USDT/PKR best BUY rate
   is for verified merchants only, and Binance has no official P2P buy
   API — so no code can place the P2P trade for the owner. The owner's
   own Binance + Bitget USDT deposit addresses are saved once in the
-  owner panel ("My wallets", owner-PIN only, never shown to members);
-  the conversion form shows the destination wallet for the exchange
-  picked. The Bitget network defaults to BEP20 (BNB Smart Chain).
+  owner panel ("My wallets", owner-PIN only); the conversion form shows
+  the destination wallet for the exchange picked. The Bitget network
+  defaults to BEP20 (BNB Smart Chain).
+- **Buy XP with USDT (BEP20).** Members can also pay USDT directly to
+  the owner's single saved Bitget deposit address (shown in the Buy XP
+  form with a copy button — a receiving address is meant to be shared;
+  the Binance address stays owner-only and is never shown to buyers).
+  The amount to send is XP x live XP price / live P2P rate; the receipt
+  is the BscScan transaction hash, which the owner verifies on BscScan
+  (link in the owner panel, next to the expected USDT amount) before
+  approving. No PKR changes hands on a USDT purchase, so its PKR amount
+  is stored as 0 and it does not count in "today's PKR received".
+  PKR methods (JazzCash / Easypaisa / bank) are unchanged.
 - **Email OTP (free, Gmail SMTP).** Registration codes (channel
   'email') and withdrawal member OTPs are emailed automatically when
   `SMTP_USER` + `SMTP_PASS` (a Gmail app password) are set in the host

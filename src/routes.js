@@ -21,8 +21,13 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_PIN_TRIES = 5;
 // Withdrawals pay out ONLY to a standard wallet address (USDT / dollar
 // wallet) — no JazzCash / Easypaisa / SadaPay / bank any more (changed
-// 2026-12-06). Buy XP purchases still accept JazzCash / Easypaisa / bank.
+// 2026-12-06). Buy XP purchases accept JazzCash / Easypaisa / bank, plus
+// USDT (BEP20) sent to the owner's single saved Bitget deposit address.
 const WITHDRAW_METHODS = ['wallet'];
+
+// A BscScan transaction hash: 0x + 64 hex characters. This is the receipt
+// for a USDT purchase — the owner verifies it on BscScan before approving.
+const TXN_HASH_RE = /^0x[0-9a-fA-F]{64}$/;
 
 // A wallet address: TRC20 (T + 33 chars), ERC20 (0x + 40 hex) or any
 // 26-64 character alphanumeric address. Loose on purpose — it only has
@@ -185,6 +190,29 @@ function router() {
     } catch (e) {
       console.error('p2p-rate error', e.message);
       res.json({ ok: true, rate: null, stale: true, updatedAt: null });
+    }
+  });
+
+  // ---------- public USDT deposit address (owner's single Bitget address) ----------
+  // A deposit (receiving) address is meant to be shared publicly: buyers
+  // send USDT (BEP20) to this one address. Only the Bitget address +
+  // network are returned — never anything else owner-related. Nulls when
+  // the owner has not saved an address yet; never an error, never a crash.
+  r.get('/usdt-address', async (req, res) => {
+    try {
+      const rows = await pool.query(
+        "SELECT key, value FROM owner_settings WHERE key IN ('bitget_address','bitget_network')"
+      );
+      let address = null;
+      let network = null;
+      for (const row of rows.rows) {
+        if (row.key === 'bitget_address') address = row.value;
+        if (row.key === 'bitget_network') network = row.value;
+      }
+      res.json({ ok: true, address, network });
+    } catch (e) {
+      console.error('usdt-address error', e.message);
+      res.json({ ok: true, address: null, network: null });
     }
   });
 
@@ -623,19 +651,43 @@ function router() {
   // ---------- token purchase (receipt -> owner approves -> XP issued) ----------
   r.post('/token-purchase', needMember, async (req, res) => {
     const amountXp = Math.floor(num(req.body.amountXp));
-    const amountPkr = round2(num(req.body.amountPkr));
-    const method = ['jazzcash', 'easypaisa', 'bank'].includes(req.body.method) ? req.body.method : 'jazzcash';
+    const method = ['jazzcash', 'easypaisa', 'bank', 'usdt'].includes(req.body.method) ? req.body.method : 'jazzcash';
     const receiptRef = String(req.body.receiptRef || '').trim().slice(0, 120);
     if (!amountXp || amountXp < 10) return bad(res, 400, 'min_10_xp');
+    // USDT (BEP20) purchases: the receipt is the BscScan transaction hash
+    // of the USDT sent to the owner's single saved Bitget address. The
+    // owner verifies the hash on BscScan before approving — XP is issued
+    // only after approval, exactly like the PKR methods.
+    if (method === 'usdt' && !TXN_HASH_RE.test(receiptRef)) return bad(res, 400, 'txn_hash_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
+      let amountPkr = round2(num(req.body.amountPkr));
+      let amountUsdt = null;
+      if (method === 'usdt') {
+        const w = await pool.query(
+          "SELECT value FROM owner_settings WHERE key = 'bitget_address'"
+        );
+        if (!w.rows.length || !w.rows[0].value) return bad(res, 400, 'usdt_address_not_set');
+        // No PKR changes hands on a USDT purchase, so amount_pkr stays 0
+        // (the PKR -> USDT tracker counts real PKR only). The expected
+        // USDT is stored so the owner can compare it with the real
+        // transfer on BscScan at approval.
+        amountPkr = 0;
+        try {
+          const xp = await getXpPrice(pool);
+          const p2p = await getP2pRate(pool);
+          if (xp.xpPkr && p2p.rate) amountUsdt = round2((amountXp * xp.xpPkr) / p2p.rate);
+        } catch (e) {
+          console.error('usdt expected amount error', e.message);
+        }
+      }
       const ins = await pool.query(
-        `INSERT INTO token_purchases (account_id, amount_xp, amount_pkr, method, receipt_ref, status)
-         VALUES ($1,$2,$3,$4,$5,'pending') RETURNING id`,
-        [a.id, amountXp, amountPkr, method, receiptRef]
+        `INSERT INTO token_purchases (account_id, amount_xp, amount_pkr, method, receipt_ref, status, amount_usdt)
+         VALUES ($1,$2,$3,$4,$5,'pending',$6) RETURNING id`,
+        [a.id, amountXp, amountPkr, method, receiptRef, amountUsdt]
       );
-      res.json({ ok: true, purchaseId: ins.rows[0].id, status: 'pending' });
+      res.json({ ok: true, purchaseId: ins.rows[0].id, status: 'pending', usdtAmount: amountUsdt });
     } catch (e) {
       console.error('purchase error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });

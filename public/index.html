@@ -253,10 +253,10 @@
         <input id="sendPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn teal" id="sendBtn">Send XP</button>
         <h3 style="margin-top:20px">Buy XP</h3>
-        <p class="muted">Pay by JazzCash / Easypaisa / bank, submit your receipt reference. XP is issued to your ATM after the owner verifies the payment.</p>
+        <p class="muted">Pay by JazzCash / Easypaisa / bank, or send USDT (BEP20) to the address below, then submit your receipt reference. XP is issued to your ATM after the owner verifies the payment.</p>
         <label>Amount (XP, min 10)</label>
         <input id="buyAmount" type="number" min="10" step="1" placeholder="100">
-        <label>Amount paid (PKR)</label>
+        <label id="buyPkrLabel">Amount paid (PKR)</label>
         <input id="buyPkr" type="number" min="0" step="1" placeholder="0">
         <div id="buyUsdtEq" class="muted" style="margin-top:4px"></div>
         <label>Payment method</label>
@@ -264,8 +264,16 @@
           <option value="jazzcash">JazzCash</option>
           <option value="easypaisa">Easypaisa</option>
           <option value="bank">Bank</option>
+          <option value="usdt">USDT (BEP20)</option>
         </select>
-        <label>Receipt / transaction reference</label>
+        <div id="buyUsdtBox" hidden style="margin-top:10px">
+          <div class="kv"><span>Send USDT to (BEP20)</span><b id="buyUsdtAddr" style="word-break:break-all">—</b></div>
+          <div class="kv"><span>Network</span><b id="buyUsdtNet">BEP20 (BNB Smart Chain)</b></div>
+          <div class="kv"><span>You send</span><b id="buyUsdtAmt">—</b></div>
+          <p class="muted" style="margin:6px 0">Send ONLY USDT on the BEP20 network to this address — any other coin or network may lose your funds.</p>
+          <button class="btn ghost" id="buyUsdtCopy" type="button">Copy address</button>
+        </div>
+        <label id="buyReceiptLabel">Receipt / transaction reference</label>
         <input id="buyReceipt" type="text" placeholder="Trx ID or receipt no.">
         <button class="btn gold" id="buyBtn">Submit purchase</button>
       </div>
