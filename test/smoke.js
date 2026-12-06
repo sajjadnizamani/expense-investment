@@ -1969,7 +1969,7 @@ async function main() {
     ok('account dashboard embeds the three live game displays', home19.includes('id="dashGames"') && home19.includes('id="dashTradeChart"') && home19.includes('id="dashWheelPreview"') && home19.includes('id="dashWheelDisc"') && home19.includes('id="dashCbPreview"'));
     ok('the game displays sit inside the account view', home19.indexOf('id="view-account"') < home19.indexOf('id="dashGames"') && home19.indexOf('id="dashGames"') < home19.indexOf('id="view-trading"'));
     ok('the dashboard trade chart reuses the terminal chart renderer', appJs19.includes('function drawDashTradeChart()') && appJs19.includes('drawTerminalChart(cv)'));
-    ok('the dashboard trade chart redraws when the account view opens', appJs19.includes("if (view === 'account') { loadMe(); drawDashTradeChart(); }"));
+    ok('the dashboard trade chart redraws when the account view opens', appJs19.includes("if (view === 'account') { loadMe(); loadTerminalChart(); drawDashTradeChart(); }"));
     ok('the wheel demo renderer is shared (front page + dashboard)', appJs19.includes("document.querySelectorAll('.wheel-preview .wheel-disc')") && appJs19.includes("[$('wheelPreviewResult'), $('dashWheelResult')]"));
     ok('the code breaker demo renderer is shared (front page + dashboard)', appJs19.includes("[$('cbPreview'), $('dashCbPreview')]"));
     ok('each dashboard display opens its real game view', home19.includes('id="dashTradeBtn"') && home19.includes('id="dashWheelBtn"') && home19.includes('id="dashCbBtn"'));
@@ -2162,6 +2162,42 @@ async function main() {
     ok('login works with any email casing', r.status === 200 && !!r.data.token);
     // The owner panel flags existing case-insensitive duplicates.
     ok('owner panel flags duplicate emails (case-insensitive groups)', appJs19.includes('ownerDupEmails') && appJs19.includes('dupGroups') && appJs19.includes('Duplicate emails'));
+
+    // 43. Gold is the default trade chart (owner order 2026-12-06):
+    // the trade live chart under the account was a dead flat line — the
+    // XP candle history is 18/18 flat 1h candles split across the 6 Dec
+    // repricing step (11 x 66.47, 7 x 368.21), so it never moves. Gold is
+    // now the default market: the terminal and the account dashboard
+    // chart open on live PAXG/USDT candles from Binance (100 real
+    // klines with volume), with volume bars, a live price line and 24h
+    // high/low/change. The market switcher stays (XP/BTC/Gold);
+    // switching re-draws with that market's real candles; the 30s poll
+    // keeps the account chart and the 24h labels live.
+    const appJs20 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const home20 = await (await fetch(base + '/')).text();
+    ok('Gold is the default terminal market', appJs20.includes("state.tradeMarket = 'gold';") && !appJs20.includes("state.tradeMarket = 'xp';"));
+    const goldBtn = home20.slice(home20.indexOf('data-market="gold"') - 80, home20.indexOf('data-market="gold"'));
+    ok('Gold market button is the active default', goldBtn.includes('active'));
+    const xpBtn = home20.slice(home20.indexOf('data-market="xp"') - 80, home20.indexOf('data-market="xp"'));
+    ok('XP market button is not the active default', !xpBtn.includes('active'));
+    ok('trade heading is market-neutral (Gold is the default market)', home20.includes('<h2>Trade</h2>') && !home20.includes('<h2>Trade XP</h2>'));
+    ok('terminal price label defaults to Gold', home20.includes('id="tPriceLabel">1 oz Gold price<') && home20.includes('id="tUsdLabel">1 oz Gold (USDT)<'));
+    ok('dashboard trade display defaults to Gold', home20.includes('Live Gold candles') && home20.includes('>Trade Gold<'));
+    const showAcct = appJs20.slice(appJs20.indexOf("if (view === 'account')"), appJs20.indexOf("if (view === 'account')") + 120);
+    ok('account view fetches the current market candles on open', showAcct.includes('loadTerminalChart()') && showAcct.includes('drawDashTradeChart()'));
+    const stmRegion = appJs20.slice(appJs20.indexOf('function setTradeMarket'), appJs20.indexOf('function setTradeMarket') + 500);
+    ok('switching markets re-draws the chart with the new market candles', stmRegion.includes('loadTerminalChart()') && stmRegion.includes('drawDashTradeChart()'));
+    const lmcRegion = appJs20.slice(appJs20.indexOf('async function loadMarketCandles'), appJs20.indexOf('function updateMarketNote'));
+    ok('30s scene refresh keeps the trade candle cache + 24h labels live', lmcRegion.includes('state.goldCandles') && lmcRegion.includes('state.btcCandles') && lmcRegion.includes('updateTradePrices()'));
+    ok('chart renderer draws volume bars', appJs20.includes('Volume bars') && appJs20.includes('volH') && appJs20.includes('maxV'));
+    ok('timeframe default matches the highlighted 15m button', appJs20.includes("state.tradeTf = '15m';"));
+    ok('30s poll re-renders the terminal chart', appJs20.includes('posPoll = setInterval(() => { loadTerminalChart(); loadPositions(); }, 30000)'));
+    const dtcRegion = appJs20.slice(appJs20.indexOf('function drawTerminalChart'), appJs20.indexOf('function drawTerminalChart') + 900);
+    ok('terminal chart draws Gold with real PAXG candles + $ axis', dtcRegion.includes("state.tradeMarket === 'gold'") && dtcRegion.includes('state.goldCandles') && dtcRegion.includes("'$' + fmt(v)"));
+    r = await call('GET', '/api/market-candles?symbol=PAXGUSDT');
+    const paxg = r.data;
+    const paxgReal = r.status === 200 && ((paxg.mode === 'candles' && Array.isArray(paxg.candles) && paxg.candles.length >= 2 && paxg.candles[paxg.candles.length - 1].c > 3000 && (paxg.candles[paxg.candles.length - 1].v || 0) > 0) || (paxg.mode === 'line' && Array.isArray(paxg.prices) && paxg.prices.length >= 1 && paxg.prices[paxg.prices.length - 1].p > 3000));
+    ok('PAXG candles endpoint returns real gold data (Binance klines or live line)', paxgReal);
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

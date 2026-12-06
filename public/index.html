@@ -290,10 +290,10 @@
           <div class="card">
             <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
             <h3>Trade — live chart <span class="badge gold">PREVIEW</span></h3>
-            <p class="muted" id="dashTradeMarket">Live XP candles — follow the terminal market.</p>
+            <p class="muted" id="dashTradeMarket">Live Gold candles — follow the terminal market.</p>
             <canvas class="chart" id="dashTradeChart" width="600" height="180"></canvas>
             <p class="muted" id="dashTradeNote">Loading live prices…</p>
-            <button class="btn" id="dashTradeBtn" type="button">Trade XP</button>
+            <button class="btn" id="dashTradeBtn" type="button">Trade Gold</button>
           </div>
           <div class="card">
             <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
@@ -435,14 +435,14 @@
     <div class="grid">
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
-        <h2>Trade XP</h2>
+        <h2>Trade</h2>
         <div class="btn-row" id="marketRow" style="margin-top:12px">
-          <button class="btn ghost tf-btn mkt-btn active" data-market="xp" type="button">XP</button>
+          <button class="btn ghost tf-btn mkt-btn" data-market="xp" type="button">XP</button>
           <button class="btn ghost tf-btn mkt-btn" data-market="btc" type="button">BTC</button>
-          <button class="btn ghost tf-btn mkt-btn" data-market="gold" type="button">Gold</button>
+          <button class="btn ghost tf-btn mkt-btn active" data-market="gold" type="button">Gold</button>
         </div>
-        <div class="kv"><span id="tPriceLabel">1 XP price</span><b class="xp" id="tXpPrice">—</b></div>
-        <div class="kv"><span id="tUsdLabel">1 XP (USDT)</span><b id="tXpUsd">—</b></div>
+        <div class="kv"><span id="tPriceLabel">1 oz Gold price</span><b class="xp" id="tXpPrice">—</b></div>
+        <div class="kv"><span id="tUsdLabel">1 oz Gold (USDT)</span><b id="tXpUsd">—</b></div>
         <div class="kv"><span id="tHlLabel">24h High / Low (USDT)</span><b id="tXp24hHL">—</b></div>
         <div class="kv"><span>24h change</span><b id="tXp24h">—</b></div>
         <p class="muted" id="tXp24hSince"></p>
@@ -455,7 +455,7 @@
           <button class="btn ghost tf-btn" data-chart="line">Line</button>
           <button class="btn ghost tf-btn" data-ma="on">MA</button>
         </div>
-        <p class="muted" id="tNote">Candles are built from the XP price sampled by this server; history grows over time.</p>
+        <p class="muted" id="tNote">Live Gold candles from Binance (PAXG/USDT, 15m). Chart prices in USDT.</p>
         <canvas class="chart" id="xpChart" width="600" height="220"></canvas>
       </div>
       <div class="card">

@@ -163,7 +163,7 @@
     const el = $('view-' + view);
     if (el) el.classList.add('active');
     document.querySelectorAll('#navTabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
-    if (view === 'account') { loadMe(); drawDashTradeChart(); }
+    if (view === 'account') { loadMe(); loadTerminalChart(); drawDashTradeChart(); }
     if (view === 'wallet') loadMe();
     if (view === 'trading') loadTerminal();
     else stopPosPoll();
@@ -346,7 +346,12 @@
     const { ctx, W, H } = fitCanvas(cv);
     const { lo, hi } = chartScale(candles || [], current);
     ctx.clearRect(0, 0, W, H);
-    const plotW = W - 58, plotH = H - 26;
+    // Volume bars (real volume from Binance klines; XP candles carry no
+    // volume, so the strip only appears for BTC/Gold). The price area
+    // shrinks to make room for the strip at the bottom.
+    const hasVol = !!(candles && candles.some((c) => (c.v || 0) > 0));
+    const volH = hasVol ? Math.max(18, Math.round((H - 26) * 0.22)) : 0;
+    const plotW = W - 58, plotH = H - 26 - volH;
     const y = (v) => 6 + (1 - (v - lo) / (hi - lo)) * (plotH - 12);
     // Price gridlines + labels.
     ctx.font = '11px sans-serif';
@@ -408,11 +413,27 @@
       ctx.stroke();
       ctx.lineWidth = 1;
     }
+    // Volume bars, drawn in the strip below the price area (green for
+    // up candles, red for down candles).
+    if (hasVol) {
+      const maxV = Math.max.apply(null, candles.map((c) => c.v || 0));
+      const stripTop = 6 + plotH + 4;
+      ctx.globalAlpha = 0.55;
+      candles.forEach((c, i) => {
+        const x = i * bw + bw / 2;
+        const vh = maxV > 0 ? ((c.v || 0) / maxV) * (volH - 4) : 0;
+        ctx.fillStyle = c.c >= c.o ? '#00a862' : '#e63946';
+        ctx.fillRect(x - Math.max(2, bw * 0.28), stripTop + (volH - 4) - vh, Math.max(4, bw * 0.56), Math.max(1, vh));
+      });
+      ctx.globalAlpha = 1;
+    }
     ctx.fillStyle = '#5a6b7c';
     ctx.font = '11px sans-serif';
     const first = new Date(candles[0].t), last = new Date(candles[candles.length - 1].t);
     const tf = (d) => String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
     ctx.fillText(tf(first), 4, H - 6);
+    const mid = new Date(candles[Math.floor(candles.length / 2)].t);
+    ctx.fillText(tf(mid), plotW / 2 - 14, H - 6);
     ctx.fillText(tf(last), plotW - 40, H - 6);
     // Current-price line.
     if (current) {
@@ -632,6 +653,16 @@
         if (hasData || !state.market[sym]) state.market[sym] = d;
       } catch (e) { /* keep last good data */ }
     }
+    // Keep the trade chart's BTC/Gold candle cache fresh from this same
+    // fetch, so the account dashboard chart and the terminal 24h
+    // high/low/change stay live every 30 seconds (this refresh is the
+    // only poll that runs while the account view is open).
+    const btcD = state.market.BTCUSDT;
+    if (btcD && btcD.mode === 'candles' && btcD.candles && btcD.candles.length) state.btcCandles = btcD.candles;
+    const gldD = state.market.PAXGUSDT;
+    if (gldD && gldD.mode === 'candles' && gldD.candles && gldD.candles.length) { state.goldCandles = gldD.candles; state.goldMode = 'candles'; }
+    else if (gldD && gldD.mode === 'line' && gldD.prices && gldD.prices.length) { state.goldCandles = gldD.prices.map((p) => ({ t: p.t, o: p.p, h: p.p, l: p.p, c: p.p, v: 0 })); state.goldMode = 'line'; }
+    updateTradePrices();
     drawHeroChart();
     updateMarketNote();
     renderMarketTable(); // live markets table (BTC/Gold rows)
@@ -1298,18 +1329,23 @@
     } catch (e) { msg(errText(e), false); }
   });
 
-  // ---------- Trade terminal (markets XP + BTC: LONG/SHORT, leverage, TP/SL) ----------
-  // Two markets, same model: margin is staked in XP from ATM. XP
-  // positions price XP in PKR internally; BTC positions price live
-  // BTC/USDT from Binance — the margin is converted to USDT at the live
-  // XP price, P/L is computed in USDT and credited back to ATM in XP at
-  // the live XP price on close. No real BTC is bought or sold on an
-  // exchange — this is the site's own terminal.
+  // ---------- Trade terminal (markets XP + BTC + Gold: LONG/SHORT, leverage, TP/SL) ----------
+  // Three markets, same model: margin is staked in XP from the Game
+  // balance. XP positions price XP in PKR internally; BTC and Gold
+  // positions price live BTC/USDT and PAXG/USDT from Binance — the margin
+  // is converted to USDT at the live XP price, P/L is computed in USDT
+  // and credited back to the Game balance in XP at the live XP price on
+  // close. No real BTC or Gold is bought or sold on an exchange — this
+  // is the site's own terminal. Gold is the DEFAULT market (owner order
+  // 2026-12-06): the XP candle history is a dead flat line (18/18 flat
+  // 1h candles split across the 6 Dec repricing step, 66.47 -> 368.21),
+  // so the XP chart looked broken and never moved; the Gold chart opens
+  // on 100 live PAXG klines and looks like a real market.
   state.tradeDir = 'long';
   state.tradeLev = 10;
   state.tradeMm = 'isolated';
-  state.tradeTf = '1h';
-  state.tradeMarket = 'xp';
+  state.tradeTf = '15m';
+  state.tradeMarket = 'gold';
   state.chartMode = 'candle';
   state.showMA = false;
   state.heroCandles = null;
