@@ -10,7 +10,7 @@ process.env.ADMIN_PIN = '1234';
 const fs = require('fs');
 const path = require('path');
 const assert = require('node:assert/strict');
-const { getPool, runSchema, convertGoldHoldings } = require('../src/db');
+const { getPool, runSchema, convertGoldHoldings, topUpSupply } = require('../src/db');
 const { getXp24hStats, parseKlines, getGoldLine, getBtcUsd, xpBtcValue, xpValuesFromRates } = require('../src/prices');
 const { createApp } = require('../src/appFactory');
 const mailer = require('../src/mailer');
@@ -102,6 +102,13 @@ async function main() {
       name: 'ABC', email: 'root@test.local', phone: '03000000000', pin: '1111', referralCode: 'EXP-6CV2E3',
     }, ownerToken);
     ok('root account created with EXP-6CV2E3', r.status === 200 && r.data.referralCode === 'EXP-6CV2E3');
+    // Fixed supply 10,000: runSchema ran before the root existed, so the
+    // one-time top-up is applied here (the live site tops up on the
+    // first boot after the root exists).
+    const topUp = await topUpSupply(pool);
+    ok('supply top-up credits the house to exactly 10,000 XP', topUp.toppedUp === 10000 && topUp.total === 10000);
+    const rootAtm0 = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
+    ok('root ATM holds the unissued 10,000 XP', Number(rootAtm0.rows[0].atm_xp) === 10000);
 
     // 4. Registration requires a referral code; bad code rejected.
     r = await call('POST', '/api/register', { name: 'No Ref', email: 'noref@test.local', pin: '2222' });
@@ -194,8 +201,10 @@ async function main() {
     r = await call('POST', '/api/send-tokens', { to: 'EXP-6CV2E3', amount: 5, pin: '2222' }, aliToken);
     ok('send-tokens lands in receiver ATM', r.status === 200 && r.data.receiver === 'ABC');
     const rootAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    // Root ATM = 15 XP Sara move fee + 15 XP Ali move fee + 5 XP transfer = 35.
-    ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 35);
+    // Root ATM = 10000 (top-up) - 10 (Ali referral) - 100 (issue Ali)
+    // - 10 (Sara referral) - 100 (issue Sara) + 15 (Sara move fee)
+    // + 15 (Ali move fee) + 5 (transfer) = 9815.
+    ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 9815);
 
     // 10. Withdrawal (two-step: PIN, then member OTP by email, then owner
     // approves in 1 tap). Wallet address ONLY (no JazzCash/Easypaisa/bank),
@@ -239,7 +248,7 @@ async function main() {
     const aliCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='ali@test.local'");
     ok('Cash debited on send (60 - 30)', Number(aliCash.rows[0].cash_xp) === 30);
     const rootAtmAfterWd = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    ok('withdrawn XP credited to root ATM (35 + 30)', Number(rootAtmAfterWd.rows[0].atm_xp) === 65);
+    ok('withdrawn XP credited to root ATM (9815 + 30)', Number(rootAtmAfterWd.rows[0].atm_xp) === 9845);
     r = await call('GET', '/api/withdrawals', null, aliToken);
     ok('member sees withdrawal as sent', r.data.withdrawals[0].status === 'sent');
 
@@ -282,7 +291,7 @@ async function main() {
     const saraCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='sara@test.local'");
     ok('Sara Cash debited on send (30 - 30)', Number(saraCash.rows[0].cash_xp) === 0);
     const rootAtmAfterSara = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    ok('Sara withdrawal credited to root ATM (65 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 95);
+    ok('Sara withdrawal credited to root ATM (9845 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 9875);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     ok('today withdrawals box counts both sends in USD', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - 79.48) < 0.01);
     r = await call('DELETE', '/api/payout-accounts/' + saraPaId, null, saraToken);
@@ -781,7 +790,7 @@ async function main() {
     const home2 = await (await fetch(base + '/')).text();
     ok('landing has the leaderboard section', home2.includes('id="leaderboard"') && home2.includes('Top Referrers') && home2.includes('Top Traders') && home2.includes('id="lbReferrers"') && home2.includes('id="lbTraders"'));
     ok('landing has the FAQ section', home2.includes('id="faq"') && home2.includes('How do I withdraw?') && home2.includes('What is the Code Breaker?') && home2.includes('security phrase'));
-    ok('landing has the notifications bell + view', home2.includes('id="notifNavBtn"') && home2.includes('id="notifCount"') && home2.includes('id="view-notifications"') && home2.includes('id="notifList"'));
+    ok('landing has the notifications bell + dropdown panel (no nav tab)', home2.includes('id="notifBellBtn"') && home2.includes('id="notifCount"') && home2.includes('id="notifPanel"') && home2.includes('id="notifList"') && home2.includes('id="notifSeenBtn"') && !home2.includes('id="notifNavBtn"') && !home2.includes('id="view-notifications"') && !home2.includes('data-view="notifications"'));
     ok('landing has the 24h stat + anti-phishing form', home2.includes('id="homeXp24h"') && home2.includes('id="tXp24hHL"') && home2.includes('id="tXp24h"') && home2.includes('id="apPhrase"') && home2.includes('id="apCurrent"'));
     ok('landing links the PWA manifest + theme color', home2.includes('rel="manifest"') && home2.includes('/manifest.json') && home2.includes('theme-color'));
     const maniRes = await fetch(base + '/manifest.json');
@@ -861,7 +870,7 @@ async function main() {
     r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=balance');
     ok('profit preview requires owner login', r.status === 401);
     r = await call('GET', '/api/owner/profit-preview?percentage=10&basis=balance', null, saraToken);
-    ok('profit preview rejects a member token', r.status === 401);
+    ok('profit preview rejects a member token', r.status === 403 && r.data.error === 'owner_forbidden');
 
     // (e) Distribute, balance basis 10%, note 'Dec 2026': every eligible
     // member is credited; A gets exactly 10 Cash (100 XP * 10%).
@@ -950,7 +959,7 @@ async function main() {
     r = await call('GET', '/api/owner/wallets');
     ok('wallets require owner login', r.status === 401);
     r = await call('GET', '/api/owner/wallets', null, saraToken);
-    ok('wallets reject a member token', r.status === 401);
+    ok('wallets reject a member token', r.status === 403 && r.data.error === 'owner_forbidden');
     r = await call('POST', '/api/owner/wallets', { bitgetAddress: 'not-an-address' }, ownerToken);
     ok('wallets reject a non-address', r.status === 400 && r.data.error === 'address_invalid');
     r = await call('POST', '/api/owner/wallets', { bitgetAddress: '0x123' }, ownerToken);
@@ -1420,6 +1429,377 @@ async function main() {
     ok('login again works after logout', r.status === 200 && !!r.data.token);
     r = await call('GET', '/api/me', null, r.data.token);
     ok('new session works after re-login', r.status === 200 && r.data.account.email === 'ali@test.local');
+
+    // 33. BTC market in the terminal (owner order 2026-12-06): BTC
+    // trades ALONGSIDE XP (XP stays). Margin is staked in XP from ATM,
+    // converted to USDT at the live XP price; P/L is computed in USDT
+    // and credited back to ATM in XP. Seeded: BTC $90,000, 1 XP =
+    // 1.3333 USDT — margin 10 XP = 13.33 USDT, notional at 10x = 133.30.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('xp', '{"xpPkr":368.21,"xpUsdt":1.3333,"xpEur":1.2318}'::jsonb, now()),
+       ('btcusd', '{"btcUsd":90000}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    const setBtcPrice = async (v) => {
+      await pool.query(
+        "UPDATE price_cache SET value_json = $1::jsonb, updated_at = now() WHERE key = 'btcusd'",
+        [JSON.stringify({ btcUsd: v })]
+      );
+    };
+    r = await call('POST', '/api/owner/create-account', { name: 'BTC Test', email: 'btc@test.local', phone: '03000000031', pin: '2222' }, ownerToken);
+    ok('BTC test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'btc@test.local', amount: 100, wallet: 'atm', note: 'btc test' }, ownerToken);
+    ok('BTC member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'btc@test.local', pin: '2222' });
+    ok('BTC member login works', r.status === 200 && !!r.data.token);
+    const btcToken = r.data.token;
+    const btcAtm = async () => Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='btc@test.local'")).rows[0].atm_xp);
+    // Market switcher + chart source per market (frontend).
+    const home16 = await (await fetch(base + '/')).text();
+    ok('terminal has the XP / BTC market switcher', home16.includes('data-market="xp"') && home16.includes('data-market="btc"'));
+    const appJs16 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('BTC market loads live Binance candles, XP loads XP candles', appJs16.includes("if (state.tradeMarket === 'btc') loadBtcCandles();") && appJs16.includes('else loadXpCandles();') && appJs16.includes("'/api/market-candles?symbol=BTCUSDT'"));
+    ok('BTC chart label is "1 BTC = $X" (live price, one line)', appJs16.includes("'1 BTC = $' + fmt(b)") && appJs16.includes("if (state.tradeMarket === 'btc')"));
+    ok('terminal sends the market with every open', appJs16.includes('market: state.tradeMarket,'));
+    // LONG win: entry 90000, +10% to 99000 -> P/L +13.33 USDT = +10 XP.
+    let btcBefore = await btcAtm();
+    r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
+    ok('BTC LONG 10x opened: margin 10 XP = 13.33 USDT @ $90000', r.status === 200 && r.data.market === 'btc' && r.data.marginUsdt === 13.33 && r.data.entryPriceUsdt === 90000 && r.data.status === 'open');
+    const btcLongId = r.data.positionId;
+    ok('BTC margin staked from ATM', (await btcAtm()) === btcBefore - 10);
+    r = await call('GET', '/api/positions', null, btcToken);
+    const btcOpen = r.data.open.find((p) => p.id === btcLongId);
+    ok('open BTC position carries market btc + live USDT price', !!btcOpen && btcOpen.market === 'btc' && btcOpen.currentPriceUsdt === 90000 && btcOpen.liquidationPriceUsdt === 81000);
+    await setBtcPrice(99000);
+    r = await call('GET', '/api/positions', null, btcToken);
+    const btcLive = r.data.open.find((p) => p.id === btcLongId);
+    ok('BTC LONG +10%: P/L +13.33 USDT / +10 XP / +100%', !!btcLive && btcLive.pnlUsdt === 13.33 && btcLive.pnlXp === 10 && btcLive.pnlPct === 100);
+    r = await call('POST', '/api/positions/close', { positionId: btcLongId }, btcToken);
+    ok('BTC LONG close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
+    ok('ATM after BTC LONG win', (await btcAtm()) === btcBefore + 10);
+    // SHORT win: entry 90000, -10% to 81000 -> P/L +13.33 USDT = +10 XP.
+    btcBefore = await btcAtm();
+    await setBtcPrice(90000);
+    r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
+    ok('BTC SHORT 10x opened at $90000', r.status === 200 && r.data.market === 'btc');
+    const btcShortId = r.data.positionId;
+    await setBtcPrice(81000);
+    r = await call('GET', '/api/positions', null, btcToken);
+    const btcShortLive = r.data.open.find((p) => p.id === btcShortId);
+    ok('BTC SHORT -10%: P/L +13.33 USDT / +10 XP', !!btcShortLive && btcShortLive.pnlUsdt === 13.33 && btcShortLive.pnlXp === 10);
+    r = await call('POST', '/api/positions/close', { positionId: btcShortId }, btcToken);
+    ok('BTC SHORT close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
+    // TP hit (BTC LONG): entry 90000, TP 99000, price 99000 -> 'tp'.
+    await setBtcPrice(90000);
+    btcBefore = await btcAtm();
+    r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 99000, sl: 81000 }, btcToken);
+    ok('BTC LONG with TP 99000 / SL 81000 opened', r.status === 200);
+    const btcTpId = r.data.positionId;
+    await setBtcPrice(99000);
+    r = await call('GET', '/api/positions', null, btcToken);
+    const btcTpClosed = r.data.closed.find((p) => p.id === btcTpId);
+    ok('BTC TP hit closes with reason tp (+10 XP)', !!btcTpClosed && btcTpClosed.closeReason === 'tp' && btcTpClosed.pnlXp === 10);
+    // Isolated liquidation (BTC LONG 10x): price to 81000, margin lost.
+    await setBtcPrice(90000);
+    btcBefore = await btcAtm();
+    const rootBeforeLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
+    ok('BTC LONG opened for isolated liquidation', r.status === 200);
+    const btcLiqId = r.data.positionId;
+    await setBtcPrice(81000);
+    r = await call('GET', '/api/positions', null, btcToken);
+    const btcLiqClosed = r.data.closed.find((p) => p.id === btcLiqId);
+    ok('BTC isolated liquidation: reason liquidation, P/L -10 XP', !!btcLiqClosed && btcLiqClosed.closeReason === 'liquidation' && btcLiqClosed.pnlXp === -10);
+    ok('ATM after BTC isolated liquidation (margin gone)', (await btcAtm()) === btcBefore - 10);
+    const rootAfterLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('liquidated BTC margin goes to the house (+10 XP)', rootAfterLiq === rootBeforeLiq + 10);
+    // Cross liquidation (BTC): fresh member, ATM 30, LONG 10x cross,
+    // margin 10. Liq 62993.25 (margin 13.33 + ATM 20 x 1.3333 = 40 USDT).
+    r = await call('POST', '/api/owner/create-account', { name: 'BTC Cross', email: 'btccross@test.local', phone: '03000000032', pin: '2222' }, ownerToken);
+    ok('BTC cross test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'btccross@test.local', amount: 30, wallet: 'atm', note: 'btc cross test' }, ownerToken);
+    ok('BTC cross member funded with 30 ATM', r.status === 200 && r.data.balanceAfter === 30);
+    r = await call('POST', '/api/login', { email: 'btccross@test.local', pin: '2222' });
+    ok('BTC cross member login works', r.status === 200 && !!r.data.token);
+    const btcCrossToken = r.data.token;
+    await setBtcPrice(90000);
+    r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, btcCrossToken);
+    ok('BTC LONG 10x Cross opened', r.status === 200);
+    const btcCrossId = r.data.positionId;
+    r = await call('GET', '/api/positions', null, btcCrossToken);
+    const btcCrossLive = r.data.open.find((p) => p.id === btcCrossId);
+    ok('BTC cross liquidation price is 62993.25', !!btcCrossLive && btcCrossLive.liquidationPriceUsdt === 62993.25);
+    await setBtcPrice(62000);
+    r = await call('GET', '/api/positions', null, btcCrossToken);
+    const btcCrossClosed = r.data.closed.find((p) => p.id === btcCrossId);
+    ok('BTC cross liquidation: reason liquidation, P/L -30 XP', !!btcCrossClosed && btcCrossClosed.closeReason === 'liquidation' && btcCrossClosed.pnlXp === -30);
+    const btcCrossAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='btccross@test.local'");
+    ok('BTC cross liquidation wipes the ATM balance to 0', Number(btcCrossAtm.rows[0].atm_xp) === 0);
+    // XP positions are unaffected by the BTC market: same member, XP
+    // market, PKR entry price, market field 'xp'.
+    await setXpPrice(368.21);
+    await setBtcPrice(90000);
+    r = await call('POST', '/api/positions/open', { market: 'xp', direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, btcToken);
+    ok('XP position still opens alongside BTC', r.status === 200 && r.data.market === 'xp' && r.data.entryPricePkr === 368.21 && r.data.marginUsdt === null);
+    const xpId = r.data.positionId;
+    r = await call('GET', '/api/positions', null, btcToken);
+    const xpOpen = r.data.open.find((p) => p.id === xpId);
+    ok('open XP position carries market xp', !!xpOpen && xpOpen.market === 'xp');
+    r = await call('POST', '/api/positions/close', { positionId: xpId }, btcToken);
+    ok('XP position closes normally after BTC trades', r.status === 200 && r.data.creditXp === 10);
+    r = await call('GET', '/api/positions', null, saraToken);
+    ok('old XP positions read back with market xp', r.status === 200 && r.data.closed.length > 0 && r.data.closed.every((p) => p.market === 'xp'));
+    r = await call('POST', '/api/positions/open', { market: 'eth', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
+    ok('unknown market rejected', r.status === 400 && r.data.error === 'market_invalid');
+
+    // 34. Dashboard batch (owner orders 2026-12-06): account name next
+    // to Logout, Profile area (PIN + phrase hidden by default), Verify
+    // under Withdraw, Facebook-style bell (no nav tab), Referral under
+    // My Account, logout lands on Home, Play games card first, no-cache
+    // headers so phones always get the fresh page.
+    const home17 = await (await fetch(base + '/')).text();
+    ok('nav shows the account name next to Logout', home17.includes('id="navName"') && home17.includes('id="navLogoutBtn"'));
+    ok('account chip opens My Account too', home17.includes('id="chipAccountBtn"'));
+    const appJs17 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('nav name is the account holder name', appJs17.includes("$('navName').textContent = account.name;"));
+    ok('nav name is hidden on logout', appJs17.includes("$('navName').style.display = 'none';"));
+    ok('Profile area is closed by default (button opens it)', home17.includes('id="profileCard"') && home17.includes('id="profileToggleBtn"') && home17.includes('id="profileBody" style="display:none"') && home17.includes('id="cpCurrent"') && home17.includes('id="apPhrase"'));
+    ok('Change PIN + security phrase live inside the Profile only', home17.indexOf('id="profileBody"') < home17.indexOf('id="cpCurrent"') && home17.indexOf('id="profileBody"') < home17.indexOf('id="apPhrase"') && !home17.includes('id="view-pin"'));
+    ok('Verify form sits under Withdraw, not openly on the dashboard', home17.includes('id="wdVerifyCard"') && home17.indexOf('id="view-withdraw"') < home17.indexOf('id="wdVerifyCard"') && !home17.includes('data-view="verify"') && !home17.includes('id="view-verify"'));
+    ok('bell lives in the top bar with badge + dropdown panel', home17.includes('id="notifBellBtn"') && home17.includes('id="notifCount"') && home17.includes('id="notifPanel"') && home17.includes('id="notifSeenBtn"') && !home17.includes('data-view="notifications"'));
+    ok('bell toggles the panel and closes on outside tap', appJs17.includes("$('notifBellBtn').addEventListener('click'") && appJs17.includes("closest('#notifPanel')") && appJs17.includes("closest('#notifBellBtn')"));
+    ok('Referral section is under My Account (code + link + stats + list)', home17.includes('id="dashReferralCard"') && home17.includes('id="dashRefCode"') && home17.includes('id="dashRefCount"') && home17.includes('id="dashRefBonus"') && home17.includes('id="dashCopyRefBtn"') && home17.includes('id="dashRefList"') && home17.indexOf('id="view-account"') < home17.indexOf('id="dashReferralCard"'));
+    ok('landing SHARE section is untouched', home17.includes('id="shareWa"') && home17.includes('id="shareFb"') && home17.includes('id="copyLinkBtn"'));
+    ok('Play games card is first in My Account (before Profile + Referral)', home17.indexOf('id="dashGames"') < home17.indexOf('id="profileCard"') && home17.indexOf('id="dashGames"') < home17.indexOf('id="dashReferralCard"'));
+    ok('logout switches the view back to Home', appJs17.includes("setLoggedOut(true);\n    show('home');"));
+    ok('both Logout buttons share one logout path', appJs17.includes("$('logoutBtn').addEventListener('click', doLogout);") && appJs17.includes("$('navLogoutBtn').addEventListener('click', doLogout);"));
+    const homeRes17 = await fetch(base + '/');
+    ok('home serves no-store (no stale page on phones)', (homeRes17.headers.get('cache-control') || '').includes('no-store'));
+    const appRes17 = await fetch(base + '/app.js');
+    ok('app.js serves no-store too', (appRes17.headers.get('cache-control') || '').includes('no-store'));
+
+    // 35. Admin authority + login fork + admin path (owner orders
+    // 2026-12-06): the owner views any account and transfers from any
+    // account with ONLY his own PIN; member login stays as the member's
+    // own path; admin access happens only inside the owner's own logged
+    // in account (Owner Panel), never directly.
+    r = await call('POST', '/api/owner/create-account', { name: 'View Test', email: 'view@test.local', phone: '03000000033', pin: '2222' }, ownerToken);
+    ok('view test account created', r.status === 200 && !!r.data.accountId);
+    const viewCode = (await pool.query("SELECT referral_code FROM accounts WHERE email='view@test.local'")).rows[0].referral_code;
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'view@test.local', amount: 50, wallet: 'atm', note: 'view test' }, ownerToken);
+    ok('view member funded with 50 ATM', r.status === 200 && r.data.balanceAfter === 50);
+    r = await call('POST', '/api/login', { email: 'view@test.local', pin: '2222' });
+    ok('member login still works (email + PIN)', r.status === 200 && !!r.data.token);
+    const viewToken = r.data.token;
+    r = await call('GET', '/api/me', null, viewToken);
+    ok('member reaches their own dashboard after login', r.status === 200 && r.data.account.email === 'view@test.local');
+    const viewId = (await pool.query("SELECT id FROM accounts WHERE email='view@test.local'")).rows[0].id;
+    r = await call('GET', '/api/owner/account/' + viewId, null, ownerToken);
+    ok('owner views any member account (full detail)', r.status === 200 && r.data.account.name === 'View Test' && Number(r.data.account.atm_xp) === 50 && Array.isArray(r.data.positions) && Array.isArray(r.data.ledger) && Array.isArray(r.data.payoutAccounts) && !!r.data.referrals);
+    r = await call('GET', '/api/owner/account/' + viewId, null, viewToken);
+    ok('member token cannot view another account (403)', r.status === 403 && r.data.error === 'owner_forbidden');
+    r = await call('GET', '/api/owner/account/' + viewId);
+    ok('view without any session is refused (401)', r.status === 401);
+    r = await call('GET', '/api/owner/account/999999', null, ownerToken);
+    ok('view of an unknown account is 404', r.status === 404 && r.data.error === 'account_not_found');
+    // Referral-code lookup: only the code + the owner PIN.
+    r = await call('GET', '/api/owner/account-by-code/' + viewCode, null, ownerToken);
+    ok('owner opens the same account by referral code only', r.status === 200 && r.data.account.email === 'view@test.local' && Number(r.data.account.atm_xp) === 50);
+    r = await call('GET', '/api/owner/account-by-code/' + viewCode.toLowerCase(), null, ownerToken);
+    ok('referral lookup is case-insensitive', r.status === 200 && r.data.account.email === 'view@test.local');
+    r = await call('GET', '/api/owner/account-by-code/EXP-XXXXXX', null, ownerToken);
+    ok('lookup of an unknown code is 404', r.status === 404 && r.data.error === 'account_not_found');
+    r = await call('GET', '/api/owner/account-by-code/' + viewCode, null, viewToken);
+    ok('member token cannot use the referral lookup (403)', r.status === 403 && r.data.error === 'owner_forbidden');
+    r = await call('GET', '/api/owner/account-by-code/' + viewCode);
+    ok('lookup without an owner session is refused (401)', r.status === 401);
+    // Admin transfer: ONLY the owner PIN, never the member PIN.
+    const rootAtmBeforeTr = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'root@test.local', amount: 5, pin: '9999', note: 'wrong pin test' }, ownerToken);
+    ok('transfer with a wrong owner PIN is refused', r.status === 401 && r.data.error === 'owner_pin_invalid');
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'root@test.local', amount: 5, pin: '1234' }, viewToken);
+    ok('member token cannot transfer (403)', r.status === 403 && r.data.error === 'owner_forbidden');
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'root@test.local', amount: 5, pin: '1234' });
+    ok('transfer without an owner session is refused (401)', r.status === 401);
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'view@test.local', amount: 5, pin: '1234' }, ownerToken);
+    ok('transfer to the same account is refused', r.status === 400 && r.data.error === 'same_account');
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'root@test.local', amount: 99999, pin: '1234' }, ownerToken);
+    ok('transfer above the balance is refused', r.status === 400 && r.data.error === 'insufficient_balance');
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'view@test.local', toEmail: 'root@test.local', amount: 5, pin: '1234', note: 'audit test' }, ownerToken);
+    ok('owner transfer works with only the owner PIN', r.status === 200 && r.data.amount === 5 && r.data.fromAtmAfter === 45);
+    const rootAtmAfterTr = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('transfer moves the exact amount (ATM to ATM)', rootAtmAfterTr === rootAtmBeforeTr + 5);
+    const auditTr = await pool.query("SELECT detail FROM owner_actions WHERE action = 'admin_transfer' ORDER BY id DESC LIMIT 1");
+    ok('transfer is audit-logged with from/to/amount', auditTr.rows.length === 1 && JSON.stringify(auditTr.rows[0].detail).includes('view@test.local') && JSON.stringify(auditTr.rows[0].detail).includes('root@test.local') && JSON.stringify(auditTr.rows[0].detail).includes('5'));
+    // The lookup + transfer UI lives only inside the Owner Panel.
+    ok('referral lookup + transfer form live only inside the Owner Panel', home17.indexOf('id="view-owner"') < home17.indexOf('id="owLookupCode"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trFrom"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trPin"'));
+
+    // 36. Fixed supply 10,000 + the house model + invisibility (owner
+    // orders 2026-12-06). Total supply = every ATM + Cash + open
+    // position margins = 10,000 forever. No minting: every win, bonus,
+    // issue and payout comes out of the house ATM, and every loss, fee
+    // and withdrawal returns to it. The member never learns the owner
+    // has access: member-facing entries are neutral, the full detail
+    // lives only in the owner audit log.
+    const totalSupply = async () => {
+      const t = await pool.query(
+        `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) AS b,
+                (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS m FROM accounts`
+      );
+      return Math.round((Number(t.rows[0].b) + Number(t.rows[0].m)) * 100) / 100;
+    };
+    r = await call('GET', '/api/owner/supply', null, ownerToken);
+    ok('supply endpoint: fixed 10,000, actual 10,000, no warning', r.status === 200 && r.data.totalSupply === 10000 && r.data.actual === 10000 && r.data.warning === null && typeof r.data.houseAtm === 'number' && typeof r.data.membersTotal === 'number' && typeof r.data.circulating === 'number');
+    ok('supply splits house vs members consistently', Math.round((r.data.houseAtm + r.data.houseCash + r.data.membersTotal + r.data.openMargins) * 100) / 100 === 10000);
+    r = await call('GET', '/api/owner/supply', null, viewToken);
+    ok('supply rejects a member token (403)', r.status === 403 && r.data.error === 'owner_forbidden');
+    r = await call('GET', '/api/owner/supply');
+    ok('supply without a session is refused (401)', r.status === 401);
+    ok('total supply is exactly 10,000 before the sequence', (await totalSupply()) === 10000);
+    // Full sequence on a fresh member: issue, referral, wheel win/loss,
+    // code breaker win + loss, trade win + loss + liquidation,
+    // withdrawal, transfer, profit distribution — total stays 10,000.
+    r = await call('POST', '/api/owner/create-account', { name: 'Supply Test', email: 'supply@test.local', phone: '03000000034', pin: '2222' }, ownerToken);
+    ok('supply test account created', r.status === 200 && !!r.data.accountId);
+    const supplyCode = (await pool.query("SELECT referral_code FROM accounts WHERE email='supply@test.local'")).rows[0].referral_code;
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 100, wallet: 'atm' }, ownerToken);
+    ok('issue from the house (100 XP)', r.status === 200 && r.data.balanceAfter === 100);
+    ok('supply stays 10,000 after issue', (await totalSupply()) === 10000);
+    const supplyIssueLed = await pool.query(
+      "SELECT note FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='supply@test.local') AND kind = 'issue' ORDER BY id DESC LIMIT 1"
+    );
+    ok('issue ledger note is neutral (no owner mention)', supplyIssueLed.rows.length === 1 && supplyIssueLed.rows[0].note === 'XP issued' && !/owner|admin/i.test(supplyIssueLed.rows[0].note));
+    r = await call('POST', '/api/login', { email: 'supply@test.local', pin: '2222' });
+    ok('supply member login works', r.status === 200 && !!r.data.token);
+    const supplyToken = r.data.token;
+    r = await call('POST', '/api/register', { name: 'Supply Ref', email: 'supplyref@test.local', phone: '03000000035', pin: '2222', referralCode: supplyCode, channel: 'sms' });
+    ok('supply referral registered', r.status === 200 && !!r.data.accountId);
+    const supplyRefCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='supplyref@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'supplyref@test.local', code: supplyRefCode });
+    ok('supply referral verified, 10 XP bonus paid from the house', r.status === 200 && r.data.verified === true && r.data.bonus && r.data.bonus.amount === 10);
+    ok('supply stays 10,000 after referral bonus', (await totalSupply()) === 10000);
+    r = await call('POST', '/api/login', { email: 'supplyref@test.local', pin: '2222' });
+    ok('supply referral login works', r.status === 200 && !!r.data.token);
+    const supplyRefToken = r.data.token;
+    r = await call('POST', '/api/wheel', { pick: 3, bet: 2 }, supplyToken);
+    ok('wheel spin settles against the house', r.status === 200 && typeof r.data.won === 'boolean');
+    ok('supply stays 10,000 after a wheel spin', (await totalSupply()) === 10000);
+    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    ok('code breaker started (house covers the 5x max payout)', r.status === 200 && !!r.data.gameId);
+    const supCbLose = r.data.gameId;
+    await pool.query("UPDATE code_breaker_games SET secret = '1234' WHERE id = $1", [supCbLose]);
+    for (let i = 0; i < 8; i++) {
+      r = await call('POST', '/api/codebreaker/guess', { gameId: supCbLose, guess: '0000' }, supplyToken);
+    }
+    ok('code breaker loss keeps the stake in the house', r.status === 200 && r.data.status === 'lost');
+    ok('supply stays 10,000 after a code breaker loss', (await totalSupply()) === 10000);
+    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    ok('second code breaker started', r.status === 200 && !!r.data.gameId);
+    const supCbWin = r.data.gameId;
+    await pool.query("UPDATE code_breaker_games SET secret = '5678' WHERE id = $1", [supCbWin]);
+    r = await call('POST', '/api/codebreaker/guess', { gameId: supCbWin, guess: '5678' }, supplyToken);
+    ok('code breaker win in 1 try pays 5x from the house', r.status === 200 && r.data.status === 'won' && r.data.payout === 10);
+    ok('supply stays 10,000 after a code breaker win', (await totalSupply()) === 10000);
+    await setXpPrice(360);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, supplyToken);
+    ok('supply trade LONG opened (margin held in the supply total)', r.status === 200);
+    ok('supply stays 10,000 with an open position', (await totalSupply()) === 10000);
+    const supLongId = r.data.positionId;
+    await setXpPrice(396);
+    r = await call('POST', '/api/positions/close', { positionId: supLongId }, supplyToken);
+    ok('supply trade win settles against the house (+9.09 XP)', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09);
+    ok('supply stays 10,000 after a trade win', (await totalSupply()) === 10000);
+    await setXpPrice(360);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, supplyToken);
+    ok('supply loss trade opened', r.status === 200);
+    const supLossId = r.data.positionId;
+    await setXpPrice(342);
+    r = await call('POST', '/api/positions/close', { positionId: supLossId }, supplyToken);
+    ok('supply trade loss settles against the house (-2.63 XP)', r.status === 200 && r.data.pnlXp === -2.63 && r.data.creditXp === 7.37);
+    ok('supply stays 10,000 after a trade loss', (await totalSupply()) === 10000);
+    await setXpPrice(360);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, supplyToken);
+    ok('supply liquidation trade opened', r.status === 200);
+    const supLiqId = r.data.positionId;
+    await setXpPrice(324);
+    r = await call('GET', '/api/positions', null, supplyToken);
+    const supLiqClosed = r.data.closed.find((p) => p.id === supLiqId);
+    ok('supply trade liquidated (margin to the house)', !!supLiqClosed && supLiqClosed.closeReason === 'liquidation' && supLiqClosed.pnlXp === -10);
+    ok('supply stays 10,000 after a liquidation', (await totalSupply()) === 10000);
+    await setXpPrice(368.21);
+    r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, supplyToken);
+    ok('supply member moves 30 XP to Cash (Cash was 10 from the referral bonus)', r.status === 200 && r.data.cashAfter === 40);
+    const SUP_WALLET = '0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    r = await call('POST', '/api/withdraw', { walletAddress: SUP_WALLET, amount: 30, pin: '2222' }, supplyToken);
+    ok('supply withdrawal awaits member OTP', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    const supWCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='supply@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'supply@test.local', code: supWCode }, supplyToken);
+    ok('supply withdrawal placed as pending', r.status === 200 && r.data.status === 'pending');
+    const supWd = await pool.query(
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='supply@test.local') ORDER BY id DESC LIMIT 1"
+    );
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: supWd.rows[0].id }, ownerToken);
+    ok('supply withdrawal sent (XP returns to the house)', r.status === 200 && r.data.status === 'sent');
+    ok('supply stays 10,000 after a withdrawal', (await totalSupply()) === 10000);
+    r = await call('POST', '/api/send-tokens', { to: 'supplyref@test.local', amount: 5, pin: '2222' }, supplyToken);
+    ok('supply member transfer works', r.status === 200 && r.data.receiver === 'Supply Ref');
+    ok('supply stays 10,000 after a transfer', (await totalSupply()) === 10000);
+    r = await call('POST', '/api/owner/distribute-profit', { percentage: 1, basis: 'balance', note: 'supply test' }, ownerToken);
+    ok('profit distribution is house-funded', r.status === 200 && r.data.distributedCount > 0 && r.data.totalXp > 0);
+    ok('supply stays EXACTLY 10,000 after the full sequence', (await totalSupply()) === 10000);
+    r = await call('GET', '/api/owner/supply', null, ownerToken);
+    ok('supply endpoint still reads exactly 10,000', r.status === 200 && r.data.actual === 10000 && r.data.warning === null);
+    // House-insufficiency: drain the house to 5 XP and prove every
+    // house-funded action fails cleanly instead of minting.
+    const rootAtmSaved = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    await pool.query("UPDATE accounts SET atm_xp = 5 WHERE email='root@test.local'");
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 100, wallet: 'atm', note: 'drain test' }, ownerToken);
+    ok('issue fails when the house cannot cover it', r.status === 400 && r.data.error === 'house_insufficient');
+    r = await call('POST', '/api/wheel', { pick: 3, bet: 2 }, supplyToken);
+    ok('wheel bet rejected when the house cannot cover the 10x payout', r.status === 400 && r.data.error === 'house_insufficient');
+    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    ok('code breaker rejected when the house cannot cover the 5x payout', r.status === 400 && r.data.error === 'house_insufficient');
+    const rootCashBeforeSkip = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='root@test.local'")).rows[0].cash_xp);
+    r = await call('POST', '/api/register', { name: 'Skip Ref', email: 'skipref@test.local', phone: '03000000036', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('skip-ref member registered while the house is drained', r.status === 200 && !!r.data.accountId);
+    const skipCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='skipref@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'skipref@test.local', code: skipCode });
+    ok('member still verifies, but the 10 XP bonus is skipped (never minted)', r.status === 200 && r.data.verified === true && !r.data.bonus);
+    const rootCashAfterSkip = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='root@test.local'")).rows[0].cash_xp);
+    ok('no bonus was paid while the house was drained', rootCashAfterSkip === rootCashBeforeSkip);
+    await pool.query('UPDATE accounts SET atm_xp = $1 WHERE email = $2', [rootAtmSaved, 'root@test.local']);
+    ok('supply is exactly 10,000 again after restoring the house', (await totalSupply()) === 10000);
+    // Invisibility: the member sees a neutral entry, the owner audit
+    // log carries the full detail, and no member-facing surface ever
+    // mentions the owner's access.
+    r = await call('POST', '/api/owner/transfer', { fromEmail: 'supply@test.local', toEmail: 'supplyref@test.local', amount: 5, pin: '1234', note: 'invisibility test' }, ownerToken);
+    ok('owner transfer for the invisibility check', r.status === 200 && r.data.amount === 5);
+    r = await call('GET', '/api/ledger', null, supplyRefToken);
+    const invisLed = r.data.ledger.find((x) => x.kind === 'transfer_in' && Number(x.amount) === 5);
+    ok('member ledger shows a neutral transfer entry (no owner/admin word)', r.status === 200 && !!invisLed && /^Transfer: received 5 XP from Supply Test/.test(invisLed.note) && !/admin|owner/i.test(invisLed.kind + ' ' + invisLed.note));
+    const invisAll = r.data.ledger;
+    ok('no ledger row on the member side mentions the owner/admin', invisAll.every((x) => !/admin|owner/i.test((x.kind || '') + ' ' + (x.note || ''))));
+    r = await call('GET', '/api/notifications', null, supplyRefToken);
+    ok('member notifications never mention the owner/admin', r.status === 200 && !/admin|owner/i.test(JSON.stringify(r.data)));
+    r = await call('GET', '/api/me', null, supplyRefToken);
+    ok('member /me never mentions the owner/admin', r.status === 200 && !/admin|owner/i.test(JSON.stringify(r.data)));
+    const auditInv = await pool.query("SELECT detail FROM owner_actions WHERE action = 'admin_transfer' ORDER BY id DESC LIMIT 1");
+    ok('owner audit log still carries the full transfer detail', auditInv.rows.length === 1 && JSON.stringify(auditInv.rows[0].detail).includes('supply@test.local') && JSON.stringify(auditInv.rows[0].detail).includes('supplyref@test.local') && JSON.stringify(auditInv.rows[0].detail).includes('invisibility test'));
+    const home18 = await (await fetch(base + '/')).text();
+    ok('served home HTML never mentions admin access', !/admin/i.test(home18));
+    ok('owner supply card + lookup live only inside the Owner Panel', home18.indexOf('id="view-owner"') < home18.indexOf('id="oSupplyTotal"') && home18.indexOf('id="view-owner"') < home18.indexOf('id="owLookupCode"'));
+    const appJs18 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('frontend never names the owner/admin to members', !/admin/i.test(appJs18));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

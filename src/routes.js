@@ -14,7 +14,7 @@
 //  - Lucky Wheel: bet min 2 XP, pick 0-9, 10x when the pin lands on it.
 //  - 15 verified direct referrals ends the account life (milestone payout).
 const express = require('express');
-const { getPool, withTx, num, statusTagFor } = require('./db');
+const { getPool, withTx, num, statusTagFor, getRootAccount } = require('./db');
 const { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, getBtcUsd, getMarketCandles, getGoldLine, xpBtcValue, round2 } = require('./prices');
 const auth = require('./auth');
 const mailer = require('./mailer');
@@ -357,10 +357,21 @@ function router() {
           const ref = await c.query('SELECT * FROM accounts WHERE id = $1', [a.referred_by_id]);
           if (ref.rows.length && ref.rows[0].status === 'active') {
             const refAcc = ref.rows[0];
-            const newCash = round2(num(refAcc.cash_xp) + 10);
-            await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [newCash, refAcc.id]);
-            await ledger(c, refAcc.id, 'referral_bonus', 10, 'cash', newCash, 'you got 10 referral tokens', 'account', a.id);
-            bonus = { referrerId: refAcc.id, amount: 10 };
+            // House-funded (fixed supply 10,000 — no minting): the 10 XP
+            // comes out of the root/house account's ATM. If the house
+            // cannot cover it, the bonus is skipped and logged — the
+            // member is still verified, only the bonus is not paid.
+            const root = await getRootAccount(c);
+            if (root.rows.length && num(root.rows[0].atm_xp) >= 10) {
+              const rootAfter = round2(num(root.rows[0].atm_xp) - 10);
+              await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+              const newCash = round2(num(refAcc.cash_xp) + 10);
+              await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [newCash, refAcc.id]);
+              await ledger(c, refAcc.id, 'referral_bonus', 10, 'cash', newCash, 'you got 10 referral tokens', 'account', a.id);
+              bonus = { referrerId: refAcc.id, amount: 10 };
+            } else {
+              console.warn('referral bonus skipped: house cannot cover 10 XP (referrer ' + refAcc.id + ')');
+            }
             // Milestone: 15 verified direct referrals ends the account life.
             const cnt = await c.query(
               "SELECT COUNT(*) AS n FROM accounts WHERE referred_by_id = $1 AND verified = TRUE",
@@ -629,7 +640,7 @@ function router() {
         if (!free && !feeUnlocked) {
           if (num(a.atm_xp) < amount + 15) throw Object.assign(new Error('insufficient_for_fee'), { code: 'insufficient_for_fee' });
           // One-time 15 XP fee goes to the root (owner) account's ATM.
-          const root = await c.query('SELECT id, atm_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
+          const root = await getRootAccount(c);
           if (root.rows.length) {
             const rootNew = round2(num(root.rows[0].atm_xp) + 15);
             await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootNew, root.rows[0].id]);
@@ -749,17 +760,24 @@ function router() {
     res.json({ ok: true, purchases: rows.rows });
   });
 
-  // ---------- XP trading terminal (LONG / SHORT, leveraged) ----------
-  // The asset is XP only. Positions are perpetual-style (no expiry): the
-  // member closes manually, or TP / SL / liquidation closes them.
+  // ---------- trading terminal (LONG / SHORT, leveraged; markets XP + BTC) ----------
+  // Two markets trade side by side. XP positions price XP in PKR
+  // internally; BTC positions price live BTC/USDT from Binance. In both
+  // markets the margin is staked in XP from ATM: for BTC the margin is
+  // converted to USDT at the live XP price when opened, P/L is computed
+  // in USDT and credited back to ATM in XP at the live XP price on close.
+  // Positions are perpetual-style (no expiry): the member closes manually,
+  // or TP / SL / liquidation closes them.
   // TP / SL / liquidation are evaluated WITHOUT a background worker: every
   // GET /api/positions (and every close) re-evaluates all open positions
-  // against the current live price. The frontend polls positions every
+  // against the current live prices. The frontend polls positions every
   // 30s while the trading tab is open, so closes happen within ~30s while
-  // the site is in use — not by a 24/7 engine (see README.md).
+  // the site is in use — not by a 24/7 engine (see README.md). No real BTC
+  // is bought or sold on an exchange — this is the site's own terminal,
+  // the same CFD-style model as XP trading.
   const POSITION_LEVERAGES = [1, 5, 10, 20, 50];
 
-  // P/L for one open position at the given current price (PKR per XP).
+  // P/L for one open XP position at the given current price (PKR per XP).
   // notionalPkr = margin_XP x entryPrice x leverage.
   // LONG gains on a rise, SHORT gains on a fall.
   function positionPnl(pos, currentPrice) {
@@ -774,9 +792,24 @@ function router() {
     return { pnlPkr, pnlXp, pnlPct: marginPkr ? round2((pnlPkr / marginPkr) * 100) : 0, notionalPkr: round2(notionalPkr), marginPkr: round2(marginPkr) };
   }
 
-  // Liquidation price: the price at which the loss equals the backing.
-  // Isolated: backing = staked margin only. Cross: backing = staked
-  // margin + available ATM balance (valued at the current price).
+  // P/L for one open BTC position at the given live BTC price (USDT) and
+  // live XP price (USDT per XP). The margin was converted to USDT at open
+  // (margin_usdt); notional = margin USDT x leverage. P/L is computed in
+  // USDT and converted back to XP at the live XP price.
+  function positionPnlBtc(pos, currentBtc, xpUsdt) {
+    const marginUsdt = num(pos.margin_usdt);
+    const entry = num(pos.entry_price_usdt);
+    const notionalUsdt = marginUsdt * pos.leverage;
+    const move = (currentBtc - entry) / entry;
+    const signedMove = pos.direction === 'long' ? move : -move;
+    const pnlUsdt = round2(signedMove * notionalUsdt);
+    const pnlXp = xpUsdt ? round2(pnlUsdt / xpUsdt) : null;
+    return { pnlUsdt, pnlXp, pnlPct: marginUsdt ? round2((pnlUsdt / marginUsdt) * 100) : 0, notionalUsdt: round2(notionalUsdt), marginUsdt: round2(marginUsdt) };
+  }
+
+  // Liquidation price (XP market): the price at which the loss equals the
+  // backing. Isolated: backing = staked margin only. Cross: backing =
+  // staked margin + available ATM balance (valued at the current price).
   function liquidationPrice(pos, atmXp, currentPrice) {
     const entry = num(pos.entry_price_pkr);
     const marginXp = num(pos.margin_xp);
@@ -787,47 +820,103 @@ function router() {
       : round2(entry * (1 + movePct));
   }
 
-  // Close one open position inside the caller's transaction at the given
-  // price. reason: 'manual' | 'tp' | 'sl' | 'liquidation'. For TP / SL /
-  // manual the member gets margin + P/L back; on liquidation the margin
-  // is lost (cross: the available ATM balance backing it is lost too).
-  async function closePositionTx(c, pos, account, currentPrice, reason) {
-    const { pnlPkr, pnlXp } = positionPnl(pos, currentPrice);
+  // Liquidation price (BTC market): the BTC price at which the USDT loss
+  // equals the backing. Isolated: backing = staked margin (USDT) only.
+  // Cross: backing = staked margin + available ATM balance (in XP, valued
+  // at the live XP price in USDT).
+  function liquidationPriceBtc(pos, atmXp, xpUsdt) {
+    const entry = num(pos.entry_price_usdt);
+    const marginUsdt = num(pos.margin_usdt);
+    const backingUsdt = pos.margin_mode === 'cross'
+      ? marginUsdt + round2(num(atmXp) * (xpUsdt || 0))
+      : marginUsdt;
+    const movePct = marginUsdt ? backingUsdt / (marginUsdt * pos.leverage) : 0;
+    return pos.direction === 'long'
+      ? round2(entry * (1 - movePct))
+      : round2(entry * (1 + movePct));
+  }
+
+  // Close one open position inside the caller's transaction. pnl is the
+  // precomputed P/L for the position's market ({ pnlXp, pnlPkr? } for XP,
+  // { pnlXp, pnlUsdt } for BTC). reason: 'manual' | 'tp' | 'sl' |
+  // 'liquidation'. For TP / SL / manual the member gets margin + P/L
+  // back; on liquidation the margin is lost (cross: the available ATM
+  // balance backing it is lost too).
+  // HOUSE SETTLEMENT (fixed supply 10,000 — no minting): the root/house
+  // account is the counterparty. Wins are paid FROM the house ATM,
+  // losses and liquidated margins go TO the house ATM (one
+  // 'house_settlement' ledger row on the house account, so its ledger
+  // reconciles). A win the house cannot cover throws
+  // 'house_insufficient' — the close fails and the position stays open,
+  // never paid by minting. The house account's OWN trades settle
+  // internally (it is both sides): only the staked margin returns to
+  // its ATM, the P/L is house money either way.
+  async function closePositionTx(c, pos, account, pnl, reason) {
     const marginXp = num(pos.margin_xp);
     let creditXp = 0;
-    let finalPnlXp = pnlXp;
+    let finalPnlXp = pnl.pnlXp;
+    const crossWiped = reason === 'liquidation' && pos.margin_mode === 'cross';
     if (reason === 'liquidation') {
       // Loss is capped at the backing: isolated loses the margin only;
       // cross loses the margin + the ATM balance that backed it.
-      finalPnlXp = pos.margin_mode === 'cross'
+      finalPnlXp = crossWiped
         ? -round2(marginXp + num(account.atm_xp))
         : -marginXp;
       creditXp = 0;
     } else {
-      creditXp = round2(marginXp + pnlXp);
+      creditXp = round2(marginXp + pnl.pnlXp);
     }
-    const atmAfter = round2(num(account.atm_xp) + creditXp);
-    const crossWiped = reason === 'liquidation' && pos.margin_mode === 'cross';
-    if (crossWiped) {
-      await c.query('UPDATE accounts SET atm_xp = 0 WHERE id = $1', [account.id]);
-    } else if (creditXp !== 0) {
+    const root = await getRootAccount(c);
+    const rootId = root.rows.length ? root.rows[0].id : null;
+    const isHouseTrade = rootId !== null && account.id === rootId;
+    let atmAfter;
+    if (isHouseTrade) {
+      atmAfter = round2(num(account.atm_xp) + marginXp);
       await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, account.id]);
+    } else {
+      // House delta: win -> house pays (-pnl); loss -> house collects
+      // (-pnl, positive); liquidation -> house collects the lost
+      // margin (+ wiped ATM on cross).
+      const houseDelta = reason === 'liquidation' ? -finalPnlXp : -round2(pnl.pnlXp);
+      if (houseDelta !== 0) {
+        const rootAtm = rootId !== null ? num(root.rows[0].atm_xp) : 0;
+        if (houseDelta < 0 && (rootId === null || rootAtm < -houseDelta)) {
+          throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+        }
+        if (rootId !== null) {
+          const rootAfter = round2(rootAtm + houseDelta);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, rootId]);
+          await ledger(c, rootId, 'house_settlement', houseDelta, 'atm', rootAfter,
+            'Trade settlement: ' + (pos.market || 'xp') + ' ' + pos.direction.toUpperCase() + ' ' + pos.leverage + 'x (' + reason + ') — ' + account.name, 'position', pos.id);
+        }
+      }
+      if (crossWiped) {
+        await c.query('UPDATE accounts SET atm_xp = 0 WHERE id = $1', [account.id]);
+        atmAfter = 0;
+      } else if (creditXp !== 0) {
+        atmAfter = round2(num(account.atm_xp) + creditXp);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, account.id]);
+      } else {
+        atmAfter = num(account.atm_xp);
+      }
     }
     await c.query(
       `UPDATE positions SET status = 'closed', closed_at = now(), close_reason = $1, pnl_xp = $2 WHERE id = $3`,
       [reason, finalPnlXp, pos.id]
     );
-    const note = 'Closed ' + pos.direction.toUpperCase() + ' ' + pos.leverage + 'x (' + reason + ') — P/L ' + finalPnlXp + ' XP';
+    const marketLabel = (pos.market || 'xp') === 'btc' ? 'BTC ' : '';
+    const note = 'Closed ' + marketLabel + pos.direction.toUpperCase() + ' ' + pos.leverage + 'x (' + reason + ') — P/L ' + finalPnlXp + ' XP';
     await ledger(c, account.id, reason === 'liquidation' ? 'position_liquidated' : 'position_close',
-      creditXp, 'atm', crossWiped ? 0 : atmAfter, note, 'position', pos.id);
-    return { pnlXp: finalPnlXp, pnlPkr, creditXp, atmAfter: crossWiped ? 0 : atmAfter };
+      creditXp, 'atm', crossWiped && !isHouseTrade ? 0 : atmAfter, note, 'position', pos.id);
+    return { pnlXp: finalPnlXp, pnlPkr: pnl.pnlPkr ?? null, pnlUsdt: pnl.pnlUsdt ?? null, creditXp, atmAfter: crossWiped && !isHouseTrade ? 0 : atmAfter };
   }
 
-  // Evaluate all open positions of one account against the current price
-  // and close any that hit TP / SL / liquidation. Runs inside one
-  // transaction; returns the closed positions with their reasons.
-  async function evaluatePositions(pool, accountId, currentPrice) {
-    if (!currentPrice) return [];
+  // Evaluate all open positions of one account against the current live
+  // prices and close any that hit TP / SL / liquidation. prices =
+  // { xpPkr, btcUsd, xpUsdt }. Runs inside one transaction; returns the
+  // closed positions with their reasons. A market whose price is missing
+  // is skipped (its positions stay open) — never closed on a stale price.
+  async function evaluatePositions(pool, accountId, prices) {
     const closed = [];
     await withTx(async (c) => {
       const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [accountId]);
@@ -838,22 +927,56 @@ function router() {
         [accountId]
       );
       for (const pos of open.rows) {
+        const market = pos.market || 'xp';
         let reason = null;
-        const { pnlPkr, marginPkr } = positionPnl(pos, currentPrice);
-        const tp = pos.tp_price_pkr ? num(pos.tp_price_pkr) : null;
-        const sl = pos.sl_price_pkr ? num(pos.sl_price_pkr) : null;
-        if (tp !== null && ((pos.direction === 'long' && currentPrice >= tp) || (pos.direction === 'short' && currentPrice <= tp))) reason = 'tp';
-        else if (sl !== null && ((pos.direction === 'long' && currentPrice <= sl) || (pos.direction === 'short' && currentPrice >= sl))) reason = 'sl';
-        else {
-          // Liquidation: loss equals the backing (isolated: margin only;
-          // cross: margin + available ATM balance, valued now).
-          const backingPkr = pos.margin_mode === 'cross'
-            ? marginPkr + round2(num(a.atm_xp) * currentPrice)
-            : marginPkr;
-          if (pnlPkr <= -backingPkr) reason = 'liquidation';
+        let pnl = null;
+        if (market === 'btc') {
+          const current = prices.btcUsd;
+          const xpUsdt = prices.xpUsdt;
+          if (!current || !xpUsdt) continue;
+          pnl = positionPnlBtc(pos, current, xpUsdt);
+          const tp = pos.tp_price_usdt ? num(pos.tp_price_usdt) : null;
+          const sl = pos.sl_price_usdt ? num(pos.sl_price_usdt) : null;
+          if (tp !== null && ((pos.direction === 'long' && current >= tp) || (pos.direction === 'short' && current <= tp))) reason = 'tp';
+          else if (sl !== null && ((pos.direction === 'long' && current <= sl) || (pos.direction === 'short' && current >= sl))) reason = 'sl';
+          else {
+            // Liquidation: USDT loss equals the backing (isolated: margin
+            // only; cross: margin + available ATM balance, valued now).
+            const backingUsdt = pos.margin_mode === 'cross'
+              ? pnl.marginUsdt + round2(num(a.atm_xp) * xpUsdt)
+              : pnl.marginUsdt;
+            if (pnl.pnlUsdt <= -backingUsdt) reason = 'liquidation';
+          }
+        } else {
+          const current = prices.xpPkr;
+          if (!current) continue;
+          pnl = positionPnl(pos, current);
+          const tp = pos.tp_price_pkr ? num(pos.tp_price_pkr) : null;
+          const sl = pos.sl_price_pkr ? num(pos.sl_price_pkr) : null;
+          if (tp !== null && ((pos.direction === 'long' && current >= tp) || (pos.direction === 'short' && current <= tp))) reason = 'tp';
+          else if (sl !== null && ((pos.direction === 'long' && current <= sl) || (pos.direction === 'short' && current >= sl))) reason = 'sl';
+          else {
+            // Liquidation: loss equals the backing (isolated: margin only;
+            // cross: margin + available ATM balance, valued now).
+            const backingPkr = pos.margin_mode === 'cross'
+              ? pnl.marginPkr + round2(num(a.atm_xp) * current)
+              : pnl.marginPkr;
+            if (pnl.pnlPkr <= -backingPkr) reason = 'liquidation';
+          }
         }
         if (reason) {
-          const out = await closePositionTx(c, pos, a, currentPrice, reason);
+          // A win the house cannot cover must not fail the whole
+          // evaluation (one transaction): skip the close and leave the
+          // position open — the member can close it once the house is
+          // funded. Liquidations always settle (the house collects).
+          if (reason !== 'liquidation' && pnl.pnlXp > 0) {
+            const root = await getRootAccount(c);
+            if (!root.rows.length || num(root.rows[0].atm_xp) < pnl.pnlXp) {
+              console.warn('house cannot cover win on position ' + pos.id + ' — left open');
+              continue;
+            }
+          }
+          const out = await closePositionTx(c, pos, a, pnl, reason);
           closed.push({ id: pos.id, reason, ...out });
           a.atm_xp = out.atmAfter;
         }
@@ -867,35 +990,54 @@ function router() {
     const marginXp = round2(num(req.body.marginXp));
     const leverage = parseInt(req.body.leverage, 10);
     const marginMode = String(req.body.marginMode || 'isolated').toLowerCase();
+    const market = String(req.body.market || 'xp').toLowerCase();
     const tp = req.body.tp === null || req.body.tp === undefined || req.body.tp === '' ? null : round2(num(req.body.tp));
     const sl = req.body.sl === null || req.body.sl === undefined || req.body.sl === '' ? null : round2(num(req.body.sl));
     if (!['long', 'short'].includes(direction)) return bad(res, 400, 'direction_invalid');
     if (!marginXp || marginXp < 2) return bad(res, 400, 'min_margin_2');
     if (!POSITION_LEVERAGES.includes(leverage)) return bad(res, 400, 'leverage_invalid');
     if (!['isolated', 'cross'].includes(marginMode)) return bad(res, 400, 'margin_mode_invalid');
+    if (!['xp', 'btc'].includes(market)) return bad(res, 400, 'market_invalid');
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
       if (num(a.atm_xp) < marginXp) return bad(res, 400, 'insufficient_atm');
       const xp = await getXpPrice(pool);
       if (!xp.xpPkr) return bad(res, 503, 'price_unavailable');
-      const entry = xp.xpPkr;
+      // Entry + TP/SL in the market's own quote currency: PKR for XP,
+      // USDT for BTC (live Binance price; margin converted to USDT at
+      // the live XP price).
+      let entry, entryPkr = null, entryUsdt = null, tpPkr = null, tpUsdt = null, slPkr = null, slUsdt = null, marginUsdt = null;
+      if (market === 'btc') {
+        const btc = await getBtcUsd(pool);
+        if (!btc.btcUsd || !xp.xpUsdt) return bad(res, 503, 'price_unavailable');
+        entry = btc.btcUsd;
+        entryUsdt = entry;
+        marginUsdt = round2(marginXp * xp.xpUsdt);
+        tpUsdt = tp; slUsdt = sl;
+      } else {
+        entry = xp.xpPkr;
+        entryPkr = entry;
+        tpPkr = tp; slPkr = sl;
+      }
       // TP / SL must be on the correct side of the entry price.
       if (tp !== null && ((direction === 'long' && tp <= entry) || (direction === 'short' && tp >= entry))) return bad(res, 400, 'tp_sl_invalid');
       if (sl !== null && ((direction === 'long' && sl >= entry) || (direction === 'short' && sl <= entry))) return bad(res, 400, 'tp_sl_invalid');
       const out = await withTx(async (c) => {
         const atmAfter = round2(num(a.atm_xp) - marginXp);
         await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, a.id]);
-        await ledger(c, a.id, 'position_open', -marginXp, 'atm', atmAfter,
-          'Opened ' + direction.toUpperCase() + ' ' + leverage + 'x, margin ' + marginXp + ' XP @ ' + entry + ' PKR', 'position', null);
+        const note = market === 'btc'
+          ? 'Opened BTC ' + direction.toUpperCase() + ' ' + leverage + 'x, margin ' + marginXp + ' XP @ $' + entry + ' USDT'
+          : 'Opened ' + direction.toUpperCase() + ' ' + leverage + 'x, margin ' + marginXp + ' XP @ ' + entry + ' PKR';
+        await ledger(c, a.id, 'position_open', -marginXp, 'atm', atmAfter, note, 'position', null);
         const ins = await c.query(
-          `INSERT INTO positions (account_id, direction, margin_xp, leverage, margin_mode, entry_price_pkr, tp_price_pkr, sl_price_pkr)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-          [a.id, direction, marginXp, leverage, marginMode, entry, tp, sl]
+          `INSERT INTO positions (account_id, market, direction, margin_xp, margin_usdt, leverage, margin_mode, entry_price_pkr, entry_price_usdt, tp_price_pkr, tp_price_usdt, sl_price_pkr, sl_price_usdt)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+          [a.id, market, direction, marginXp, marginUsdt, leverage, marginMode, entryPkr, entryUsdt, tpPkr, tpUsdt, slPkr, slUsdt]
         );
         return { positionId: ins.rows[0].id, atmAfter };
       });
-      res.json({ ok: true, ...out, direction, marginXp, leverage, marginMode, entryPricePkr: entry, tpPricePkr: tp, slPricePkr: sl, status: 'open' });
+      res.json({ ok: true, ...out, market, direction, marginXp, marginUsdt, leverage, marginMode, entryPricePkr: entryPkr, entryPriceUsdt: entryUsdt, tpPricePkr: tpPkr, tpPriceUsdt: tpUsdt, slPricePkr: slPkr, slPriceUsdt: slUsdt, status: 'open' });
     } catch (e) {
       console.error('position open error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
@@ -907,9 +1049,10 @@ function router() {
     if (!positionId) return bad(res, 400, 'position_required');
     try {
       const xp = await getXpPrice(pool);
+      const btc = await getBtcUsd(pool);
       if (!xp.xpPkr) return bad(res, 503, 'price_unavailable');
       // Evaluate first: TP / SL / liquidation may already have closed it.
-      await evaluatePositions(pool, req.account.id, xp.xpPkr);
+      await evaluatePositions(pool, req.account.id, { xpPkr: xp.xpPkr, btcUsd: btc.btcUsd, xpUsdt: xp.xpUsdt });
       const out = await withTx(async (c) => {
         const g = await c.query('SELECT * FROM positions WHERE id = $1 AND account_id = $2', [positionId, req.account.id]);
         if (!g.rows.length) throw Object.assign(new Error('position_not_found'), { code: 'position_not_found' });
@@ -918,11 +1061,20 @@ function router() {
           return { alreadyClosed: true, status: pos.status, closeReason: pos.close_reason, pnlXp: num(pos.pnl_xp) };
         }
         const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [req.account.id]);
-        const r2 = await closePositionTx(c, pos, acc.rows[0], xp.xpPkr, 'manual');
+        const market = pos.market || 'xp';
+        let pnl;
+        if (market === 'btc') {
+          if (!btc.btcUsd || !xp.xpUsdt) throw Object.assign(new Error('price_unavailable'), { code: 'price_unavailable' });
+          pnl = positionPnlBtc(pos, btc.btcUsd, xp.xpUsdt);
+        } else {
+          pnl = positionPnl(pos, xp.xpPkr);
+        }
+        const r2 = await closePositionTx(c, pos, acc.rows[0], pnl, 'manual');
         return { alreadyClosed: false, ...r2 };
       });
       res.json({ ok: true, positionId, ...out });
     } catch (e) {
+      if (e.code === 'price_unavailable') return bad(res, 503, e.code);
       if (e.code) return bad(res, 400, e.code);
       console.error('position close error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
@@ -932,8 +1084,9 @@ function router() {
   r.get('/positions', needMember, async (req, res) => {
     try {
       const xp = await getXpPrice(pool);
-      const current = xp.xpPkr;
-      if (current) await evaluatePositions(pool, req.account.id, current);
+      const btc = await getBtcUsd(pool);
+      const prices = { xpPkr: xp.xpPkr, btcUsd: btc.btcUsd, xpUsdt: xp.xpUsdt };
+      if (prices.xpPkr || prices.btcUsd) await evaluatePositions(pool, req.account.id, prices);
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       const open = await pool.query(
         "SELECT * FROM positions WHERE account_id = $1 AND status = 'open' ORDER BY opened_at ASC",
@@ -944,26 +1097,39 @@ function router() {
         [req.account.id]
       );
       const pub = (pos) => {
+        const market = pos.market || 'xp';
         const base = {
-          id: pos.id, direction: pos.direction, marginXp: num(pos.margin_xp),
+          id: pos.id, market, direction: pos.direction, marginXp: num(pos.margin_xp),
+          marginUsdt: pos.margin_usdt ? num(pos.margin_usdt) : null,
           leverage: pos.leverage, marginMode: pos.margin_mode,
-          entryPricePkr: num(pos.entry_price_pkr),
+          entryPricePkr: pos.entry_price_pkr ? num(pos.entry_price_pkr) : null,
+          entryPriceUsdt: pos.entry_price_usdt ? num(pos.entry_price_usdt) : null,
           tpPricePkr: pos.tp_price_pkr ? num(pos.tp_price_pkr) : null,
+          tpPriceUsdt: pos.tp_price_usdt ? num(pos.tp_price_usdt) : null,
           slPricePkr: pos.sl_price_pkr ? num(pos.sl_price_pkr) : null,
+          slPriceUsdt: pos.sl_price_usdt ? num(pos.sl_price_usdt) : null,
           status: pos.status, openedAt: pos.opened_at,
           closedAt: pos.closed_at, closeReason: pos.close_reason,
           pnlXp: num(pos.pnl_xp),
         };
-        if (pos.status === 'open' && current) {
-          const p = positionPnl(pos, current);
-          base.currentPricePkr = current;
-          base.pnlPkr = p.pnlPkr; base.pnlXp = p.pnlXp; base.pnlPct = p.pnlPct;
-          base.notionalPkr = p.notionalPkr;
-          base.liquidationPricePkr = liquidationPrice(pos, a.atm_xp, current);
+        if (pos.status === 'open') {
+          if (market === 'btc' && prices.btcUsd && prices.xpUsdt) {
+            const p = positionPnlBtc(pos, prices.btcUsd, prices.xpUsdt);
+            base.currentPriceUsdt = prices.btcUsd;
+            base.pnlUsdt = p.pnlUsdt; base.pnlXp = p.pnlXp; base.pnlPct = p.pnlPct;
+            base.notionalUsdt = p.notionalUsdt;
+            base.liquidationPriceUsdt = liquidationPriceBtc(pos, a.atm_xp, prices.xpUsdt);
+          } else if (market !== 'btc' && prices.xpPkr) {
+            const p = positionPnl(pos, prices.xpPkr);
+            base.currentPricePkr = prices.xpPkr;
+            base.pnlPkr = p.pnlPkr; base.pnlXp = p.pnlXp; base.pnlPct = p.pnlPct;
+            base.notionalPkr = p.notionalPkr;
+            base.liquidationPricePkr = liquidationPrice(pos, a.atm_xp, prices.xpPkr);
+          }
         }
         return base;
       };
-      res.json({ ok: true, currentPricePkr: current, atmXp: num(a.atm_xp), open: open.rows.map(pub), closed: closed.rows.map(pub) });
+      res.json({ ok: true, currentPricePkr: prices.xpPkr, btcUsd: prices.btcUsd, xpUsdt: prices.xpUsdt, atmXp: num(a.atm_xp), open: open.rows.map(pub), closed: closed.rows.map(pub) });
     } catch (e) {
       console.error('positions error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
@@ -982,6 +1148,14 @@ function router() {
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
       const total = round2(num(a.atm_xp) + num(a.cash_xp));
       if (total < bet) return bad(res, 400, 'insufficient_xp');
+      // House rule (fixed supply): the house must hold the maximum
+      // payout (bet x 10) BEFORE the spin starts — otherwise the bet
+      // is rejected. Wins are paid from the house ATM, lost stakes go
+      // to the house ATM (never minted).
+      const rootPre = await getRootAccount(pool);
+      if (!rootPre.rows.length || num(rootPre.rows[0].atm_xp) < bet * 10) {
+        return bad(res, 400, 'house_insufficient');
+      }
       const result = require('crypto').randomInt(0, 10);
       const won = result === pick;
       const payout = won ? bet * 10 : 0;
@@ -994,6 +1168,20 @@ function router() {
         await c.query('UPDATE accounts SET atm_xp = $1, cash_xp = $2 WHERE id = $3', [atmAfter, cashAfter, a.id]);
         await ledger(c, a.id, 'wheel_bet', -bet, 'atm', atmAfter, 'Wheel bet on ' + pick, 'wheel', null);
         if (won) await ledger(c, a.id, 'wheel_win', payout, 'atm', atmAfter, 'Wheel 10x win on ' + pick, 'wheel', null);
+        // House side: the stake always goes to the house; a win is paid
+        // out of the house. Net house change = bet - payout. The
+        // in-transaction check is the real guard (the pre-check above is
+        // only a fast path): if the house cannot cover the win, the
+        // whole spin rolls back — the member keeps their stake.
+        const root = await getRootAccount(c);
+        if (root.rows.length) {
+          const houseNet = round2(bet - payout);
+          const rootAfter = round2(num(root.rows[0].atm_xp) + houseNet);
+          if (rootAfter < 0) throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+          await ledger(c, root.rows[0].id, 'house_settlement', houseNet, 'atm', rootAfter,
+            'Wheel settlement: ' + (won ? 'paid ' + payout + ' XP win' : 'kept ' + bet + ' XP stake') + ' (' + a.name + ')', 'wheel', null);
+        }
         const s = await c.query(
           'INSERT INTO wheel_spins (account_id, pick, result, bet_xp, payout_xp, won) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
           [a.id, pick, result, bet, payout, won]
@@ -1002,6 +1190,7 @@ function router() {
       });
       res.json({ ok: true, pick, result, won, payout, ...out });
     } catch (e) {
+      if (e.code === 'house_insufficient') return bad(res, 400, 'house_insufficient');
       console.error('wheel error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
@@ -1061,6 +1250,14 @@ function router() {
       if (a.status !== 'active') return bad(res, 403, 'account_not_active');
       const total = round2(num(a.atm_xp) + num(a.cash_xp));
       if (total < stake) return bad(res, 400, 'insufficient_xp');
+      // House rule (fixed supply): the house must hold the maximum
+      // payout (stake x 5, the 1–4 tries tier) BEFORE the game starts
+      // — otherwise the stake is rejected. The stake goes to the house
+      // ATM at the start; a win is paid out of the house ATM.
+      const rootPre = await getRootAccount(pool);
+      if (!rootPre.rows.length || num(rootPre.rows[0].atm_xp) < stake * 5) {
+        return bad(res, 400, 'house_insufficient');
+      }
       // Secret: 4 digits, each 0-9, crypto random (leading zeros allowed).
       const crypto = require('crypto');
       let secret = '';
@@ -1072,6 +1269,13 @@ function router() {
         const cashAfter = round2(num(a.cash_xp) - fromCash);
         await c.query('UPDATE accounts SET atm_xp = $1, cash_xp = $2 WHERE id = $3', [atmAfter, cashAfter, a.id]);
         await ledger(c, a.id, 'codebreaker_bet', -stake, 'atm', atmAfter, 'Code Breaker stake', 'codebreaker', null);
+        const root = await getRootAccount(c);
+        if (root.rows.length) {
+          const rootAfter = round2(num(root.rows[0].atm_xp) + stake);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+          await ledger(c, root.rows[0].id, 'house_settlement', stake, 'atm', rootAfter,
+            'Code Breaker stake held (' + a.name + ')', 'codebreaker', null);
+        }
         const g = await c.query(
           'INSERT INTO code_breaker_games (account_id, secret, stake_xp) VALUES ($1,$2,$3) RETURNING id',
           [a.id, secret, stake]
@@ -1110,6 +1314,18 @@ function router() {
           status = 'won';
           const mult = codeBreakerMultiplier(attemptsUsed);
           payout = round2(num(game.stake_xp) * mult);
+          // House-funded win: paid out of the house ATM. If the house
+          // cannot cover it (its balance moved since the game started),
+          // the guess fails and the attempt is not consumed — never
+          // minted.
+          const root = await getRootAccount(c);
+          if (!root.rows.length || num(root.rows[0].atm_xp) < payout) {
+            throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+          }
+          const rootAfter = round2(num(root.rows[0].atm_xp) - payout);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+          await ledger(c, root.rows[0].id, 'house_settlement', -payout, 'atm', rootAfter,
+            'Code Breaker win paid (' + a.name + ', ' + mult + 'x)', 'codebreaker', game.id);
           atmAfter = round2(num(a.atm_xp) + payout);
           await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [atmAfter, a.id]);
           await ledger(c, a.id, 'codebreaker_win', payout, 'atm', atmAfter,

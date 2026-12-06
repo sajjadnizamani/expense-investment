@@ -72,7 +72,7 @@ CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token);
 CREATE TABLE IF NOT EXISTS token_ledger (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_rejected | withdrawal_in | withdrawal_fee | clawback | milestone_payout | profit_share
+  kind TEXT NOT NULL, -- issue | referral_bonus | purchase | move_to_cash | move_fee | transfer_in | transfer_out | admin_transfer_in | admin_transfer_out | wheel_bet | wheel_win | codebreaker_bet | codebreaker_win | gold_converted | position_open | position_close | position_liquidated | withdrawal_sent | withdrawal_rejected | withdrawal_in | withdrawal_fee | clawback | milestone_payout | profit_share
   amount NUMERIC(18,2) NOT NULL,
   wallet TEXT NOT NULL DEFAULT 'atm', -- atm | cash | gold
   balance_after NUMERIC(18,2) NOT NULL DEFAULT 0,
@@ -220,25 +220,46 @@ CREATE TABLE IF NOT EXISTS xp_prices (
 );
 CREATE INDEX IF NOT EXISTS idx_xp_sampled ON xp_prices(sampled_at DESC);
 
--- Perpetual-style XP positions (LONG / SHORT, leveraged, isolated or
+-- Perpetual-style positions (LONG / SHORT, leveraged, isolated or
 -- cross margin). No expiry — the member closes manually, or TP / SL /
 -- liquidation closes them (evaluated on every positions read).
+-- Two markets: 'xp' (the XP price, stored in PKR internally) and
+-- 'btc' (the live BTC/USDT price from Binance, stored in USDT).
+-- A BTC position's margin is staked in XP from ATM and converted to
+-- USDT at the live XP price when opened (margin_usdt); P/L is computed
+-- in USDT and credited back to ATM in XP at the live XP price on close.
+-- No real BTC is bought or sold on any exchange — this is the site's
+-- own terminal, the same CFD-style model as XP trading.
 CREATE TABLE IF NOT EXISTS positions (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+  market TEXT NOT NULL DEFAULT 'xp', -- xp | btc (missing = xp)
   direction TEXT NOT NULL, -- long | short
   margin_xp NUMERIC(18,2) NOT NULL,
+  margin_usdt NUMERIC(18,4), -- BTC only: margin value in USDT at open
   leverage INTEGER NOT NULL DEFAULT 1,
   margin_mode TEXT NOT NULL DEFAULT 'isolated', -- isolated | cross
-  entry_price_pkr NUMERIC(18,2) NOT NULL,
+  entry_price_pkr NUMERIC(18,2), -- XP only (NULL for BTC)
+  entry_price_usdt NUMERIC(18,4), -- BTC only (NULL for XP)
   tp_price_pkr NUMERIC(18,2),
+  tp_price_usdt NUMERIC(18,4),
   sl_price_pkr NUMERIC(18,2),
+  sl_price_usdt NUMERIC(18,4),
   status TEXT NOT NULL DEFAULT 'open', -- open | closed
   opened_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   closed_at TIMESTAMPTZ,
   close_reason TEXT, -- manual | tp | sl | liquidation
   pnl_xp NUMERIC(18,2) NOT NULL DEFAULT 0
 );
+-- Migration for live DBs created before the BTC market: add the new
+-- columns (no-ops on fresh DBs) and relax entry_price_pkr to nullable
+-- (BTC positions have no PKR entry price).
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS market TEXT NOT NULL DEFAULT 'xp';
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS margin_usdt NUMERIC(18,4);
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS entry_price_usdt NUMERIC(18,4);
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS tp_price_usdt NUMERIC(18,4);
+ALTER TABLE positions ADD COLUMN IF NOT EXISTS sl_price_usdt NUMERIC(18,4);
+ALTER TABLE positions ALTER COLUMN entry_price_pkr DROP NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_positions_account ON positions(account_id, status, opened_at DESC);
 
 CREATE TABLE IF NOT EXISTS price_cache (

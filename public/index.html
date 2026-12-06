@@ -44,12 +44,16 @@
       <button data-view="codebreaker">Code Breaker</button>
       <button data-view="referral">Referral</button>
       <button data-view="withdraw">Withdraw</button>
-      <button data-view="verify">Verify</button>
-      <button data-view="notifications" id="notifNavBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg> Notifications <span class="bell-count" id="notifCount" style="display:none"></span></button>
     </div>
     <div class="top-actions">
       <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
+      <span class="nav-name" id="navName" style="display:none"></span>
+      <button class="btn ghost bell-btn" id="notifBellBtn" type="button" style="display:none" aria-label="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="bell-count" id="notifCount" style="display:none"></span></button>
       <button class="btn ghost" id="navLogoutBtn" type="button" style="display:none">Logout</button>
+      <div class="notif-panel" id="notifPanel" style="display:none">
+        <div class="notif-head"><b>Notifications</b><button class="btn ghost" id="notifSeenBtn" type="button">Mark all seen</button></div>
+        <ul class="list" id="notifList"><li class="muted">Login to see notifications.</li></ul>
+      </div>
     </div>
   </div>
 </nav>
@@ -111,13 +115,16 @@
             <option value="email">Email</option>
           </select>
           <button class="btn" id="registerBtn">Register</button>
-          <p class="muted">After registering, your 6-digit code is forwarded to you by the owner (WhatsApp / SMS / Email). Enter it on the Verify page. Codes are valid for 15 minutes.</p>
+          <p class="muted">After registering, your 6-digit code is forwarded to you by the owner (WhatsApp / SMS / Email). Enter it in the Verify section under Withdraw. Codes are valid for 15 minutes.</p>
           <p class="muted"><a href="#" id="showLogin">Back to login</a></p>
         </div>
         <div id="accountChip" style="display:none">
           <p>Logged in as <b id="chipName"></b></p>
           <p class="muted" id="chipEmail"></p>
-          <button class="btn ghost" id="logoutBtn">Logout</button>
+          <div class="btn-row">
+            <button class="btn" id="chipAccountBtn" type="button">My Account</button>
+            <button class="btn ghost" id="logoutBtn">Logout</button>
+          </div>
         </div>
       </div>
     </div>
@@ -258,7 +265,7 @@
     <div class="card" style="margin-top:12px" id="faq">
       <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/></svg></div>
       <details><summary>What is XP?</summary><p>XP is this site's token. Its price is shown on the site as a live number that updates with the market — the number you see is the price right now.</p></details>
-      <details><summary>How do I register and verify?</summary><p>Register with a referral code, then enter the 6-digit code on the Verify page. If you chose email, the code is emailed to you automatically; for SMS or WhatsApp the owner forwards it to you. Codes are valid for 15 minutes. Verification activates your account and credits your referrer with 10 XP.</p></details>
+      <details><summary>How do I register and verify?</summary><p>Register with a referral code, then enter the 6-digit code in the Verify section under Withdraw. If you chose email, the code is emailed to you automatically; for SMS or WhatsApp the owner forwards it to you. Codes are valid for 15 minutes. Verification activates your account and credits your referrer with 10 XP.</p></details>
       <details><summary>How does the referral 10 XP work?</summary><p>Share your referral code. Every new account that registers with it and verifies earns you 10 XP in Cash. At 15 verified referrals your account life ends: bonus plus your own investment back is paid, and a new account is needed to earn referral profit again.</p></details>
       <details><summary>How do ATM and Cash work?</summary><p>Active tokens sit in ATM. Referral bonus arrives in Cash. Withdraw is always from Cash, minimum 30 XP. Moving ATM to Cash is free when Cash holds 30 XP or you have 3 verified referrals — otherwise a one-time 15 XP fee unlocks it forever. Every transfer lands in the receiver's ATM.</p></details>
       <details><summary>How do I withdraw?</summary><p>Save your USDT / dollar wallet address first (your PIN confirms it is yours). Request from Cash, minimum 30 XP, then enter the 6-digit code emailed to you. The owner approves in one tap. You are paid in dollars at the live dollar rate, fee 0.2 XP per withdrawal.</p></details>
@@ -266,7 +273,7 @@
       <details><summary>What is the Code Breaker?</summary><p>A logical game: the server sets a secret 4-digit code and you guess it in 8 tries. After each guess you are told how many digits are right in the right place and how many are right in the wrong place. Solve it and win a bonus — 5x in 4 tries or less, 3x in 5–6 tries, 2x in 7–8 tries. Fail in 8 tries and the stake is lost. Minimum stake 2 XP.</p></details>
       <details><summary>What is the Lucky Wheel?</summary><p>Pick a number 0–9 and place a bet (minimum 2 XP). If the pin lands on your number, your bet becomes 10x. Otherwise the bet is lost.</p></details>
       <details><summary>What happens at 15 referrals?</summary><p>Your account reaches its milestone: bonus plus your own investment back is paid to your Cash, and your account life ends. A new account is needed to earn referral profit again.</p></details>
-      <details><summary>How do I stay safe from fake emails?</summary><p>Set a security phrase in My Account (your PIN confirms it). Every code email from us shows your phrase prominently. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p></details>
+      <details><summary>How do I stay safe from fake emails?</summary><p>Set a security phrase in My Profile (under My Account, your PIN confirms it). Every code email from us shows your phrase prominently. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p></details>
     </div>
   </section>
 
@@ -281,43 +288,49 @@
         <button class="btn gold" id="dashWheelBtn" type="button">Lucky Wheel</button>
         <button class="btn gold" id="dashCbBtn" type="button">Code Breaker</button>
       </div>
-      <div class="card">
+      <div class="card" id="profileCard">
         <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
-        <h2>My Account</h2>
-        <div id="accountInfo"><p class="muted">Login to see your account.</p></div>
-        <div id="verifyInline" style="display:none">
-          <div class="notice">Your account is not verified yet. Enter the 6-digit code forwarded to you.</div>
-          <label>Email</label><input id="vEmail" type="email">
-          <label>Code</label><input id="vCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
-          <button class="btn" id="verifyBtn">Verify</button>
-          <button class="btn ghost" id="resendBtn">Send a new code</button>
+        <h2>My Profile</h2>
+        <p class="muted">Your account details, security phrase and PIN change live here — not openly on the dashboard.</p>
+        <button class="btn ghost" id="profileToggleBtn" type="button">Open profile</button>
+        <div id="profileBody" style="display:none">
+          <div id="accountInfo"><p class="muted">Login to see your account.</p></div>
+          <h3 style="margin-top:16px">Change PIN</h3>
+          <p class="muted">After a PIN change, withdrawals are locked for 24 hours.</p>
+          <label>Current PIN</label>
+          <input id="cpCurrent" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <label>New PIN (4–8 digits)</label>
+          <input id="cpNew" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <label>Confirm new PIN</label>
+          <input id="cpConfirm" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <button class="btn" id="cpBtn">Change PIN</button>
+          <h3 style="margin-top:16px">Security phrase</h3>
+          <p class="muted">Every code email from us shows this phrase. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p>
+          <div class="kv"><span>Current phrase</span><b id="apCurrent">—</b></div>
+          <label>New phrase (3–40 characters)</label>
+          <input id="apPhrase" type="text" maxlength="40" placeholder="e.g. Green Tiger 9">
+          <label>Your PIN</label>
+          <input id="apPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+          <button class="btn" id="apBtn">Save phrase</button>
+          <p class="muted">Leave the phrase blank to remove it.</p>
         </div>
+      </div>
+      <div class="card" id="dashReferralCard">
+        <h3>Referral</h3>
+        <p class="muted">Invite friends — you earn <b>10 XP</b> in Cash for every referral who verifies.</p>
+        <div class="kv"><span>Your referral code</span><b id="dashRefCode">—</b></div>
+        <div class="kv"><span>Verified referrals</span><b id="dashRefCount">—</b></div>
+        <div class="kv"><span>Referral bonus earned</span><b id="dashRefBonus">—</b></div>
+        <div class="btn-row">
+          <button class="btn gold" id="dashCopyRefBtn" type="button">Copy my referral link</button>
+        </div>
+        <p class="muted" id="dashRefMilestone">At 15 verified referrals your account life ends: bonus plus your own investment back is paid.</p>
+        <h3 style="margin-top:16px">Referred accounts</h3>
+        <ul class="list" id="dashRefList"><li class="muted">Login to see your referrals.</li></ul>
       </div>
       <div class="card">
         <h3>Recent activity</h3>
         <ul class="list" id="ledgerList"><li class="muted">Login to see activity.</li></ul>
-      </div>
-      <div class="card">
-        <h3>Change PIN</h3>
-        <p class="muted">After a PIN change, withdrawals are locked for 24 hours.</p>
-        <label>Current PIN</label>
-        <input id="cpCurrent" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
-        <label>New PIN (4–8 digits)</label>
-        <input id="cpNew" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
-        <label>Confirm new PIN</label>
-        <input id="cpConfirm" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
-        <button class="btn" id="cpBtn">Change PIN</button>
-      </div>
-      <div class="card">
-        <h3>Security phrase</h3>
-        <p class="muted">Every code email from us shows this phrase. If an email has no phrase, or a different one, it is not from us — do not enter any code from it.</p>
-        <div class="kv"><span>Current phrase</span><b id="apCurrent">—</b></div>
-        <label>New phrase (3–40 characters)</label>
-        <input id="apPhrase" type="text" maxlength="40" placeholder="e.g. Green Tiger 9">
-        <label>Your PIN</label>
-        <input id="apPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
-        <button class="btn" id="apBtn">Save phrase</button>
-        <p class="muted">Leave the phrase blank to remove it.</p>
       </div>
     </div>
   </section>
@@ -395,9 +408,13 @@
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
         <h2>Trade XP</h2>
-        <div class="kv"><span>1 XP price</span><b class="xp" id="tXpPrice">—</b></div>
-        <div class="kv"><span>1 XP (USDT)</span><b id="tXpUsd">—</b></div>
-        <div class="kv"><span>24h High / Low (USDT)</span><b id="tXp24hHL">—</b></div>
+        <div class="btn-row" id="marketRow" style="margin-top:12px">
+          <button class="btn ghost tf-btn mkt-btn active" data-market="xp" type="button">XP</button>
+          <button class="btn ghost tf-btn mkt-btn" data-market="btc" type="button">BTC</button>
+        </div>
+        <div class="kv"><span id="tPriceLabel">1 XP price</span><b class="xp" id="tXpPrice">—</b></div>
+        <div class="kv"><span id="tUsdLabel">1 XP (USDT)</span><b id="tXpUsd">—</b></div>
+        <div class="kv"><span id="tHlLabel">24h High / Low (USDT)</span><b id="tXp24hHL">—</b></div>
         <div class="kv"><span>24h change</span><b id="tXp24h">—</b></div>
         <p class="muted" id="tXp24hSince"></p>
         <div class="kv"><span>Available ATM</span><b class="xp" id="tAtm">—</b></div>
@@ -523,6 +540,25 @@
   <!-- WITHDRAW -->
   <section class="view" id="view-withdraw">
     <div class="grid">
+      <div class="card" id="wdVerifyCard" style="display:none">
+        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></div>
+        <h2>Verify your account</h2>
+        <p class="muted">Verification is needed before withdrawing — enter the 6-digit code forwarded to you (WhatsApp / SMS / Email). Codes are valid for 15 minutes. Verification activates your account and credits your referrer with 10 XP.</p>
+        <label>Email</label>
+        <input id="verifyEmail" type="email" placeholder="you@example.com">
+        <label>Code</label>
+        <input id="verifyCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
+        <label>Channel for a new code</label>
+        <select id="verifyChannel">
+          <option value="sms">SMS</option>
+          <option value="whatsapp">WhatsApp</option>
+          <option value="email">Email</option>
+        </select>
+        <div class="btn-row">
+          <button class="btn" id="verifyPageBtn">Verify</button>
+          <button class="btn ghost" id="verifyResendBtn">Send a new code</button>
+        </div>
+      </div>
       <div class="card">
         <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/><path d="M4 21h16"/></svg></div>
         <h2>Withdraw</h2>
@@ -562,48 +598,6 @@
     </div>
   </section>
 
-  <!-- VERIFY -->
-  <section class="view" id="view-verify">
-    <div class="grid">
-      <div class="card">
-        <div class="ic t"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg></div>
-        <h2>Verify an Account</h2>
-        <p class="muted">Enter the 6-digit code forwarded to you (WhatsApp / SMS / Email). Codes are valid for 15 minutes.</p>
-        <label>Email</label>
-        <input id="verifyEmail" type="email" placeholder="you@example.com">
-        <label>Code</label>
-        <input id="verifyCode" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit code">
-        <label>Channel for a new code</label>
-        <select id="verifyChannel">
-          <option value="sms">SMS</option>
-          <option value="whatsapp">WhatsApp</option>
-          <option value="email">Email</option>
-        </select>
-        <div class="btn-row">
-          <button class="btn" id="verifyPageBtn">Verify</button>
-          <button class="btn ghost" id="verifyResendBtn">Send a new code</button>
-        </div>
-      </div>
-      <div class="card">
-        <h3>Why verify?</h3>
-        <p>Verification activates your account and credits your referrer with 10 XP. Without verification you cannot move, trade or withdraw.</p>
-      </div>
-    </div>
-  </section>
-
-  <!-- NOTIFICATIONS -->
-  <section class="view" id="view-notifications">
-    <div class="grid">
-      <div class="card">
-        <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg></div>
-        <h2>Notifications</h2>
-        <p class="muted">Referral bonuses, withdrawals, closed positions, milestone payouts and XP issued by the owner.</p>
-        <button class="btn ghost" id="notifSeenBtn">Mark all seen</button>
-        <ul class="list" id="notifList"><li class="muted">Login to see notifications.</li></ul>
-      </div>
-    </div>
-  </section>
-
   <!-- OWNER (hidden: opens only by tapping the title 5 times) -->
   <section class="view" id="view-owner">
     <div class="grid">
@@ -627,6 +621,17 @@
           <button class="btn ghost" id="ownerRefreshBtn">Refresh</button>
           <button class="btn ghost" id="ownerLogoutBtn">Close panel</button>
         </div>
+      </div>
+      <div class="card" id="ownerSupplyCard" style="display:none">
+        <h3>Token supply (fixed 10,000 XP)</h3>
+        <p class="muted">Total supply is fixed at 10,000 XP — every movement is a transfer, nothing is ever created. The house account holds what is unissued.</p>
+        <div class="kv"><span>Total supply</span><b id="oSupplyTotal">—</b></div>
+        <div class="kv"><span>House (ATM)</span><b id="oSupplyHouseAtm">—</b></div>
+        <div class="kv"><span>House (Cash)</span><b id="oSupplyHouseCash">—</b></div>
+        <div class="kv"><span>Members (ATM + Cash)</span><b id="oSupplyMembers">—</b></div>
+        <div class="kv"><span>Circulating (members + open margins)</span><b id="oSupplyCirc">—</b></div>
+        <div class="kv"><span>Open margins</span><b id="oSupplyMargins">—</b></div>
+        <p class="muted" id="oSupplyWarn" style="display:none;color:#e63946"></p>
       </div>
       <div class="card" id="ownerCodesCard" style="display:none">
         <h3>Pending codes</h3>
@@ -675,6 +680,12 @@
     </div>
     <div class="grid" id="ownerPanels3" style="margin-top:16px;display:none">
       <div class="card">
+        <h3>Open an account by referral code</h3>
+        <p class="muted">Enter a member's referral code (number) to open their full account. Only you can use this — it lives inside this panel.</p>
+        <label>Referral code</label><input id="owLookupCode" type="text" placeholder="e.g. EXP-XXXXXX">
+        <button class="btn gold" id="owLookupBtn">Open account</button>
+      </div>
+      <div class="card">
         <h3>Accounts</h3>
         <div id="ownerAccounts" style="overflow-x:auto"></div>
       </div>
@@ -690,6 +701,25 @@
         <label>Member email</label><input id="rpEmail" type="email" placeholder="member@example.com">
         <label>New PIN (4–8 digits)</label><input id="rpPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
         <button class="btn gold" id="rpBtn">Reset PIN</button>
+      </div>
+      <div class="card">
+        <h3>Transfer from an account</h3>
+        <p class="muted">Move XP from any member's ATM to any other account's ATM — as the owner. Only YOUR owner PIN is needed; the member's PIN is never needed and is never asked for. Every transfer is written to the audit log and to the ledger of both accounts.</p>
+        <label>From account</label>
+        <select id="trFrom"><option value="">Pick an account…</option></select>
+        <label>To account</label>
+        <select id="trTo"><option value="">Pick an account…</option></select>
+        <label>Amount (XP)</label><input id="trAmount" type="number" min="1" step="1" placeholder="10">
+        <label>Your owner PIN</label><input id="trPin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <label>Note (optional)</label><input id="trNote" type="text" placeholder="Why this transfer">
+        <button class="btn gold" id="trBtn">Transfer XP</button>
+      </div>
+    </div>
+    <div class="grid" id="ownerAccountDetailWrap" style="margin-top:16px;display:none">
+      <div class="card">
+        <h3>Account detail</h3>
+        <div id="ownerAccountDetail"></div>
+        <button class="btn ghost" id="ownerDetailCloseBtn" type="button">Close detail</button>
       </div>
     </div>
     <div class="grid" id="ownerPanels4" style="margin-top:16px;display:none">

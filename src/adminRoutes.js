@@ -4,7 +4,7 @@
 // only from the ADMIN_PIN environment variable (Render -> Environment).
 // If ADMIN_PIN is not set, owner login is refused with owner_pin_not_set.
 const express = require('express');
-const { getPool, withTx, num, statusTagFor } = require('./db');
+const { getPool, withTx, num, statusTagFor, getRootAccount } = require('./db');
 const { getXpPrice, getUsdPkr, round2 } = require('./prices');
 const auth = require('./auth');
 
@@ -172,13 +172,17 @@ function router() {
     }
   });
 
-  // Issue XP to an account (the ONLY XP generation besides referral bonus
-  // and approved token purchases).
+  // Issue XP to an account. FIXED SUPPLY 10,000 — no minting: the XP
+  // comes out of the root/house account's ATM (the owner's own account),
+  // so issuing is a transfer from the house, not new supply. Fails with
+  // house_insufficient when the house balance cannot cover the amount.
+  // The member's ledger note stays neutral ("XP issued") — the member
+  // sees the credit, never who issued it (see README: invisibility).
   r.post('/issue-tokens', needOwner, async (req, res) => {
     const amount = Math.floor(num(req.body.amount));
     const wallet = req.body.wallet === 'cash' ? 'cash' : 'atm';
     const email = String(req.body.email || '').trim().toLowerCase();
-    const note = String(req.body.note || 'Issued by owner').slice(0, 200);
+    const note = String(req.body.note || 'XP issued').slice(0, 200);
     if (!amount || amount < 1) return bad(res, 400, 'min_1_xp');
     if (!email) return bad(res, 400, 'email_required');
     try {
@@ -187,6 +191,14 @@ function router() {
         if (!acc.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
         const a = acc.rows[0];
         if (a.status !== 'active') throw Object.assign(new Error('account_not_active'), { code: 'account_not_active' });
+        const root = await getRootAccount(c);
+        if (!root.rows.length || num(root.rows[0].atm_xp) < amount) {
+          throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+        }
+        // Deduct from the house, then credit the member. When the
+        // member IS the house account the two legs net to zero.
+        const rootAfter = round2(num(root.rows[0].atm_xp) - amount);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
         const col = wallet === 'cash' ? 'cash_xp' : 'atm_xp';
         const after = round2(num(a[col]) + amount);
         await c.query(`UPDATE accounts SET ${col} = $1 WHERE id = $2`, [after, a.id]);
@@ -196,7 +208,7 @@ function router() {
       await ownerAction(pool, 'issue_tokens', out.accountId, { email, amount, wallet });
       res.json({ ok: true, ...out });
     } catch (e) {
-      if (e.code === 'account_not_found' || e.code === 'account_not_active') return bad(res, 400, e.code);
+      if (e.code === 'account_not_found' || e.code === 'account_not_active' || e.code === 'house_insufficient') return bad(res, 400, e.code);
       console.error('issue-tokens error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
@@ -217,6 +229,15 @@ function router() {
         if (approve) {
           const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [pur.account_id]);
           const a = acc.rows[0];
+          // House-funded (fixed supply): the member paid real money, so
+          // the XP comes out of the house ATM — never minted. Fails when
+          // the house cannot cover the purchase.
+          const root = await getRootAccount(c);
+          if (!root.rows.length || num(root.rows[0].atm_xp) < num(pur.amount_xp)) {
+            throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+          }
+          const rootAfter = round2(num(root.rows[0].atm_xp) - num(pur.amount_xp));
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
           const after = round2(num(a.atm_xp) + num(pur.amount_xp));
           await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [after, a.id]);
           await ledger(c, a.id, 'purchase', num(pur.amount_xp), 'atm', after, 'Token purchase approved (' + pur.method + ')', 'purchase', purchaseId);
@@ -282,7 +303,7 @@ function router() {
         // Withdrawn coins go to the root (owner) account's ATM — same
         // wallet as the one-time ATM->Cash fee. This is behind the scenes:
         // the member's screen never says the tokens go to the owner.
-        const root = await c.query('SELECT id, atm_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
+        const root = await getRootAccount(c);
         if (root.rows.length) {
           const rootCredit = round2(num(wd.amount_xp) + directFeeXp);
           const rootAfter = round2(num(root.rows[0].atm_xp) + rootCredit);
@@ -325,7 +346,7 @@ function router() {
       const acc = await c.query('SELECT cash_xp FROM accounts WHERE id = $1', [w.rows[0].account_id]);
       await ledger(c, w.rows[0].account_id, 'withdrawal_rejected', 0, 'cash',
         acc.rows.length ? num(acc.rows[0].cash_xp) : 0,
-        'Withdrawal of ' + num(w.rows[0].amount_xp) + ' XP was rejected by the owner', 'withdrawal', withdrawalId);
+        'Withdrawal of ' + num(w.rows[0].amount_xp) + ' XP was rejected', 'withdrawal', withdrawalId);
     });
     await ownerAction(pool, 'reject_withdrawal', w.rows[0].account_id, { withdrawalId });
     res.json({ ok: true, status: 'rejected' });
@@ -354,7 +375,15 @@ function router() {
         if (num(a[col]) < amount) throw Object.assign(new Error('insufficient_balance'), { code: 'insufficient_balance' });
         const after = round2(num(a[col]) - amount);
         await c.query(`UPDATE accounts SET ${col} = $1 WHERE id = $2`, [after, a.id]);
-        await ledger(c, a.id, 'clawback', -amount, wallet, after, 'Taken back by owner', 'owner', null);
+        await ledger(c, a.id, 'clawback', -amount, wallet, after, 'XP removed', 'owner', null);
+        // Taken-back XP returns to the house ATM (fixed supply — it must
+        // not vanish). When the target IS the house account the two legs
+        // net to zero.
+        const root = await getRootAccount(c);
+        if (root.rows.length) {
+          const rootAfter = round2(num(root.rows[0].atm_xp) + amount);
+          await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+        }
         return { balanceAfter: after };
       });
       await ownerAction(pool, 'clawback', null, { email, amount, wallet });
@@ -388,6 +417,14 @@ function router() {
         const total = round2(investmentBack + Math.max(0, bonusXp || 0));
         const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [ms.account_id]);
         const a = acc.rows[0];
+        // House-funded (fixed supply): the investment back + bonus comes
+        // out of the house ATM. Fails when the house cannot cover it.
+        const root = await getRootAccount(c);
+        if (!root.rows.length || num(root.rows[0].atm_xp) < total) {
+          throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
+        }
+        const rootAfter = round2(num(root.rows[0].atm_xp) - total);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
         const cashAfter = round2(num(a.cash_xp) + total);
         await c.query('UPDATE accounts SET cash_xp = $1, status = \'ended\' WHERE id = $2', [cashAfter, a.id]);
         await c.query(
@@ -465,6 +502,194 @@ function router() {
       res.json({ ok: true });
     } catch (e) {
       console.error('reset-pin error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // ---------- full admin authority: view any account + transfer from any account ----------
+  // Only the owner (root) account can call these — needOwner enforces it
+  // server-side; a member session gets 403 owner_forbidden, never the
+  // data. The member's PIN is NEVER needed for either action: viewing is
+  // read-only, and a transfer is authenticated ONLY by the OWNER PIN,
+  // re-verified here server-side (the owner session alone is not enough
+  // — the PIN field in the transfer form must match ADMIN_PIN).
+  // Every view and every transfer is audit-logged (owner_actions), and a
+  // transfer writes ledger entries on BOTH accounts. INVISIBILITY: the
+  // member-facing ledger entries are NEUTRAL (same kinds/notes as an
+  // ordinary member transfer) — the member never learns the owner moved
+  // their XP. The full detail lives ONLY in the owner audit log (see
+  // README: "Audit vs invisibility"). Member money rules
+  // (verified-only) are untouched — those gates apply to member actions
+  // only, never to the owner.
+  // Shared loader for the full account detail (view + referral lookup).
+  // Returns null when the account does not exist.
+  async function loadAccountDetail(accountId) {
+    const acc = await pool.query(
+      `SELECT id, name, email, phone, referral_code, referred_by_id, verified, status,
+              atm_xp, cash_xp, gold_grams, fee_unlocked, milestone_reached, created_at
+       FROM accounts WHERE id = $1`,
+      [accountId]
+    );
+    if (!acc.rows.length) return null;
+    const a = acc.rows[0];
+    const [positions, led, refs, wallets] = await Promise.all([
+      pool.query(
+        `SELECT id, market, direction, margin_xp, margin_usdt, leverage, margin_mode,
+                entry_price_pkr, entry_price_usdt, tp_price_pkr, tp_price_usdt,
+                sl_price_pkr, sl_price_usdt, status, opened_at, closed_at, close_reason, pnl_xp
+         FROM positions WHERE account_id = $1 ORDER BY opened_at DESC LIMIT 20`,
+        [accountId]
+      ),
+      pool.query(
+        `SELECT id, kind, amount, wallet, balance_after, note, created_at
+         FROM token_ledger WHERE account_id = $1 ORDER BY created_at DESC LIMIT 20`,
+        [accountId]
+      ),
+      pool.query(
+        `SELECT id, name, email, verified, created_at FROM accounts
+         WHERE referred_by_id = $1 ORDER BY created_at ASC`,
+        [accountId]
+      ),
+      pool.query(
+        `SELECT id, method, number, verified, created_at FROM payout_accounts
+         WHERE account_id = $1 ORDER BY created_at DESC`,
+        [accountId]
+      ),
+    ]);
+    const verifiedCount = refs.rows.filter((x) => x.verified).length;
+    return {
+      account: a,
+      positions: positions.rows,
+      ledger: led.rows,
+      referrals: { verifiedCount, total: refs.rows.length, list: refs.rows },
+      payoutAccounts: wallets.rows,
+    };
+  }
+
+  r.get('/account/:id', needOwner, async (req, res) => {
+    const accountId = parseInt(req.params.id, 10);
+    if (!accountId) return bad(res, 400, 'account_required');
+    try {
+      const detail = await loadAccountDetail(accountId);
+      if (!detail) return bad(res, 404, 'account_not_found');
+      await ownerAction(pool, 'view_account', accountId, { email: detail.account.email });
+      res.json({ ok: true, ...detail });
+    } catch (e) {
+      console.error('owner view-account error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Open a member account by REFERRAL CODE (number) only — the lookup
+  // the owner asked for. The lookup lives only inside the Owner Panel
+  // (behind the owner PIN, inside the owner's own logged-in account);
+  // there is no public lookup anywhere. Same owner-session gate as the
+  // View buttons, same audit log entry.
+  r.get('/account-by-code/:code', needOwner, async (req, res) => {
+    const code = String(req.params.code || '').trim().toUpperCase();
+    if (!code) return bad(res, 400, 'referral_required');
+    try {
+      const found = await pool.query('SELECT id FROM accounts WHERE referral_code = $1', [code]);
+      if (!found.rows.length) return bad(res, 404, 'account_not_found');
+      const detail = await loadAccountDetail(found.rows[0].id);
+      if (!detail) return bad(res, 404, 'account_not_found');
+      await ownerAction(pool, 'view_account', detail.account.id, { email: detail.account.email, byReferralCode: code });
+      res.json({ ok: true, ...detail });
+    } catch (e) {
+      console.error('owner account-by-code error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Fixed-supply readout (owner order 2026-12-06): total supply is
+  // FIXED at 10,000 XP = every account's ATM + Cash + open position
+  // margins. circulating = what members hold (ATM + Cash + open
+  // margins); the house holds the rest (houseAtm + houseCash).
+  // warning is set whenever the actual total drifts from 10,000 — it
+  // must not, because every movement is a transfer (see README).
+  r.get('/supply', needOwner, async (req, res) => {
+    try {
+      const root = await getRootAccount(pool);
+      const totals = await pool.query(
+        `SELECT COALESCE(SUM(atm_xp),0) AS atm, COALESCE(SUM(cash_xp),0) AS cash,
+                (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS margins
+         FROM accounts`
+      );
+      const t = totals.rows[0];
+      const actual = round2(num(t.atm) + num(t.cash) + num(t.margins));
+      const houseAtm = root.rows.length ? num(root.rows[0].atm_xp) : 0;
+      const houseCash = root.rows.length ? num(root.rows[0].cash_xp) : 0;
+      // membersTotal = members' ATM + Cash only (open margins are
+      // counted separately, then added into circulating).
+      const membersTotal = round2(num(t.atm) + num(t.cash) - houseAtm - houseCash);
+      const openMargins = num(t.margins);
+      const overage = await pool.query("SELECT value FROM owner_settings WHERE key = 'supply_overage'");
+      res.json({
+        ok: true,
+        totalSupply: 10000,
+        actual,
+        houseAtm,
+        houseCash,
+        membersTotal,
+        circulating: round2(membersTotal + openMargins),
+        openMargins,
+        warning: actual !== 10000
+          ? 'Total XP is ' + actual + ', not 10,000' + (overage.rows.length ? ' (overage recorded: ' + overage.rows[0].value + ')' : ' — the house needs a top-up on the next boot')
+          : null,
+      });
+    } catch (e) {
+      console.error('supply error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
+  // Transfer XP from ANY member's ATM to ANY other account's ATM, as the
+  // owner. Authenticated ONLY by the owner PIN (re-verified here against
+  // ADMIN_PIN); the member's PIN is never asked for and never needed.
+  r.post('/transfer', needOwner, async (req, res) => {
+    const fromEmail = String(req.body.fromEmail || '').trim().toLowerCase();
+    const toEmail = String(req.body.toEmail || '').trim().toLowerCase();
+    const amount = Math.floor(num(req.body.amount));
+    const note = String(req.body.note || '').slice(0, 200);
+    const pin = String(req.body.pin || '');
+    if (!fromEmail || !toEmail) return bad(res, 400, 'email_required');
+    if (!amount || amount < 1) return bad(res, 400, 'min_1_xp');
+    if (fromEmail === toEmail) return bad(res, 400, 'same_account');
+    // The owner PIN must be entered on the transfer form and must match
+    // ADMIN_PIN — a transfer is never allowed on the owner session alone.
+    if (!auth.ownerPinConfigured()) return bad(res, 503, 'owner_pin_not_set');
+    const okPin = await auth.verifyPin(pin, auth.getOwnerPinHash());
+    if (!okPin) return bad(res, 401, 'owner_pin_invalid');
+    try {
+      const out = await withTx(async (c) => {
+        const from = await c.query('SELECT * FROM accounts WHERE email = $1', [fromEmail]);
+        if (!from.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
+        const to = await c.query('SELECT * FROM accounts WHERE email = $1', [toEmail]);
+        if (!to.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
+        const f = from.rows[0], t = to.rows[0];
+        if (f.status !== 'active' || t.status !== 'active') throw Object.assign(new Error('account_not_active'), { code: 'account_not_active' });
+        if (num(f.atm_xp) < amount) throw Object.assign(new Error('insufficient_balance'), { code: 'insufficient_balance' });
+        const fromAfter = round2(num(f.atm_xp) - amount);
+        const toAfter = round2(num(t.atm_xp) + amount);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [fromAfter, f.id]);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [toAfter, t.id]);
+        // INVISIBILITY: the member-facing ledger entries use NEUTRAL
+        // wording — the same kinds/notes as an ordinary member transfer
+        // ('transfer_out' / 'transfer_in'). The member's balance still
+        // reconciles, but nothing reveals the transfer was made by the
+        // owner. The FULL detail (who acted, from/to, amount, note)
+        // lives only in the owner audit log (owner_actions) below.
+        await ledger(c, f.id, 'transfer_out', -amount, 'atm', fromAfter,
+          'Transfer: sent ' + amount + ' XP to ' + t.name + (note ? ' — ' + note : ''), 'owner', null);
+        await ledger(c, t.id, 'transfer_in', amount, 'atm', toAfter,
+          'Transfer: received ' + amount + ' XP from ' + f.name + (note ? ' — ' + note : ''), 'owner', null);
+        return { fromId: f.id, toId: t.id, fromAtmAfter: fromAfter, toAtmAfter: toAfter };
+      });
+      await ownerAction(pool, 'admin_transfer', out.fromId, { fromEmail, toEmail, amount, note });
+      res.json({ ok: true, fromEmail, toEmail, amount, ...out });
+    } catch (e) {
+      if (e.code) return bad(res, 400, e.code);
+      console.error('owner transfer error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
   });
@@ -652,12 +877,20 @@ function router() {
   // the member's Cash with a ledger entry kind 'profit_share' naming the
   // period/note — the member's activity shows "Profit +X XP" and nothing
   // about the trading behind it.
+  // HOUSE-FUNDED (fixed supply 10,000 — no minting): every credit comes
+  // out of the house ATM. The run is refused up front when the house
+  // cannot cover the previewed total; a member is skipped if the house
+  // runs out mid-run.
   r.post('/distribute-profit', needOwner, async (req, res) => {
     const parsed = parseProfitInput(req);
     if (parsed.error) return bad(res, 400, parsed.error);
     const note = String(req.body.note || '').trim().slice(0, 200);
     try {
       const targets = await profitTargets(pool, parsed.percentage, parsed.basis);
+      const rootPre = await getRootAccount(pool);
+      if (!rootPre.rows.length || num(rootPre.rows[0].atm_xp) < targets.totalXp) {
+        return bad(res, 400, 'house_insufficient', { totalXp: targets.totalXp });
+      }
       let distributedCount = 0;
       let totalXp = 0;
       for (const m of targets.members) {
@@ -680,6 +913,10 @@ function router() {
             if (base <= 0) return 0;
             const profit = round2((base * parsed.percentage) / 100);
             if (profit <= 0) return 0;
+            const root = await getRootAccount(c);
+            if (!root.rows.length || num(root.rows[0].atm_xp) < profit) return 0;
+            const rootAfter = round2(num(root.rows[0].atm_xp) - profit);
+            await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
             const cashAfter = round2(num(a.cash_xp) + profit);
             await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [cashAfter, a.id]);
             const label = note ? 'Profit share (' + note + ')' : 'Profit share';

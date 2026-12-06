@@ -88,7 +88,13 @@ function requireMember(pool) {
 function requireOwner(pool) {
   return async (req, res, next) => {
     const s = await lookupSession(pool, bearer(req), 'owner');
-    if (!s) return res.status(401).json({ ok: false, error: 'owner_login_required' });
+    if (!s) {
+      // A valid MEMBER session is authenticated but forbidden here
+      // (403), not unauthenticated — only a missing/expired token is 401.
+      const member = await lookupSession(pool, bearer(req), 'member');
+      if (member) return res.status(403).json({ ok: false, error: 'owner_forbidden' });
+      return res.status(401).json({ ok: false, error: 'owner_login_required' });
+    }
     req.ownerSession = s;
     next();
   };

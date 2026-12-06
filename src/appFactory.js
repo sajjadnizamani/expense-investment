@@ -42,8 +42,27 @@ function createApp(pool) {
   app.use('/api/owner', ownerRoutes());
 
   // Static frontend (single-page app).
-  app.use(express.static(path.join(__dirname, '..', 'public')));
-  app.get('/', (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+  // No-store for the HTML document and the app's own JS/CSS: the live
+  // site used to serve `public, max-age=0, must-revalidate` and the edge
+  // still served a cached copy (X-Vercel-Cache: HIT, Age 2121s) — the
+  // owner saw an old page under My Account on his phone after a deploy.
+  // no-store means no edge cache and no phone cache can hold a stale
+  // copy; every load is fresh. API responses are untouched (they carry
+  // no cache headers and are never stored).
+  const NO_STORE = (res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  };
+  app.use(express.static(path.join(__dirname, '..', 'public'), {
+    setHeaders: (res, filePath) => {
+      if (/(^|\/)(index\.html|app\.js|styles\.css)$/.test(filePath)) NO_STORE(res);
+    },
+  }));
+  app.get('/', (req, res) => {
+    NO_STORE(res);
+    res.sendFile(path.join(__dirname, '..', 'public', 'index.html'));
+  });
   app.use((req, res) => res.status(404).json({ ok: false, error: 'not_found' }));
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {

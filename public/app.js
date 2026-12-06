@@ -90,6 +90,19 @@
         cannot_send_self: 'You cannot send XP to yourself.',
         price_unavailable: 'Live price is unavailable right now. Try again in a minute.',
         owner_pin_not_set: 'Owner PIN is not set yet. Set it in the hosting environment first (see DEPLOY.md).',
+        owner_pin_invalid: 'Wrong owner PIN.',
+        owner_forbidden: 'Only the owner can do this.',
+        house_insufficient: 'The house balance cannot cover this right now. Try a smaller amount.',
+        same_account: 'From and To must be different accounts.',
+        insufficient_balance: 'Not enough XP in that account.',
+        account_not_found: 'No account with that email.',
+        account_not_active: 'That account is not active.',
+        market_invalid: 'Pick XP or BTC.',
+        direction_invalid: 'Pick LONG or SHORT.',
+        leverage_invalid: 'Pick a valid leverage (1x, 5x, 10x, 20x or 50x).',
+        margin_mode_invalid: 'Pick Isolated or Cross.',
+        tp_sl_invalid: 'Take-Profit / Stop-Loss must be on the correct side of the entry price.',
+        min_margin_2: 'Minimum margin is 2 XP.',
         otp_wrong: 'Wrong code.',
         otp_expired: 'That code has expired.',
         already_decided: 'This request was already decided.',
@@ -150,7 +163,6 @@
     if (view === 'codebreaker') loadCbGames();
     if (view === 'referral') loadMe();
     if (view === 'withdraw') loadWithdrawals();
-    if (view === 'notifications') loadNotifications();
     window.scrollTo({ top: 0 });
   }
 
@@ -317,9 +329,13 @@
   // ---------- XP candlestick chart (terminal) ----------
   // Candles are stored in PKR internally; the axis and the current-price
   // label are converted to USDT at display time (owner rule, 2026-12-06).
-  function drawXpChart(candles, current, cv) {
+  // axisFmt formats the price-axis labels (default: XP prices converted
+  // PKR -> USDT); emptyText is shown when fewer than 2 candles exist.
+  function drawXpChart(candles, current, cv, axisFmt, emptyText) {
     cv = cv || $('xpChart');
     if (!cv) return;
+    axisFmt = axisFmt || axisUsdt;
+    emptyText = emptyText || 'Collecting live XP prices — candles appear as history grows.';
     const { ctx, W, H } = fitCanvas(cv);
     const { lo, hi } = chartScale(candles || [], current);
     ctx.clearRect(0, 0, W, H);
@@ -333,19 +349,19 @@
       ctx.strokeStyle = '#e3e8ef';
       ctx.beginPath(); ctx.moveTo(0, yy); ctx.lineTo(plotW, yy); ctx.stroke();
       ctx.fillStyle = '#5a6b7c';
-      ctx.fillText(axisUsdt(v), plotW + 6, yy + 4);
+      ctx.fillText(axisFmt(v), plotW + 6, yy + 4);
     }
     if (!candles || candles.length < 2) {
       ctx.fillStyle = '#5a6b7c';
       ctx.font = '13px sans-serif';
-      ctx.fillText('Collecting live XP prices — candles appear as history grows.', 12, H / 2);
+      ctx.fillText(emptyText, 12, H / 2);
       if (current) {
         ctx.strokeStyle = '#0b5fff';
         ctx.setLineDash([5, 4]);
         ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
         ctx.setLineDash([]);
         ctx.fillStyle = '#0b5fff';
-        ctx.fillText(axisUsdt(current), plotW + 6, y(current) + 4);
+        ctx.fillText(axisFmt(current), plotW + 6, y(current) + 4);
       }
       return;
     }
@@ -398,7 +414,7 @@
       ctx.beginPath(); ctx.moveTo(0, y(current)); ctx.lineTo(plotW, y(current)); ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillStyle = '#0b5fff';
-      ctx.fillText(axisUsdt(current), plotW + 6, y(current) + 4);
+      ctx.fillText(axisFmt(current), plotW + 6, y(current) + 4);
     }
   }
 
@@ -820,6 +836,9 @@
     $('registerBox').style.display = 'none';
     $('accountChip').style.display = 'block';
     $('navLogoutBtn').style.display = 'inline-block';
+    $('navName').textContent = account.name;
+    $('navName').style.display = '';
+    $('notifBellBtn').style.display = 'inline-flex';
     $('chipName').textContent = account.name;
     $('chipEmail').textContent = account.email + ' • ' + account.referralCode;
     $('authTitle').textContent = 'Your account';
@@ -829,7 +848,34 @@
     state.token = null;
     localStorage.removeItem('xp_token');
     $('navLogoutBtn').style.display = 'none';
+    $('navName').style.display = 'none';
+    $('notifBellBtn').style.display = 'none';
+    $('notifPanel').style.display = 'none';
     $('accountChip').style.display = 'none';
+    // Clear every member-only surface so nothing from the previous
+    // session lingers on screen after logout (balances, positions,
+    // ledger, account details, referral data, withdrawal requests).
+    $('accountInfo').innerHTML = '<p class="muted">Login to see your account.</p>';
+    $('ledgerList').innerHTML = '<li class="muted">Login to see activity.</li>';
+    $('posList').innerHTML = '<li class="muted">Login to see your positions.</li>';
+    $('posHistory').innerHTML = '<li class="muted">No trades yet.</li>';
+    $('wAtm').textContent = '—'; $('wCash').textContent = '—'; $('wRemaining').textContent = '—';
+    $('homeAtm').textContent = '—'; $('homeCash').textContent = '—'; $('homeStatus').textContent = '—';
+    $('homeRemaining').textContent = '—';
+    $('refList').innerHTML = '<li class="muted">Login to see your referrals.</li>';
+    $('myRefCode').textContent = '—'; $('refCount').textContent = '—'; $('refMilestone').textContent = '—';
+    $('dashRefCode').textContent = '—'; $('dashRefCount').textContent = '—'; $('dashRefBonus').textContent = '—';
+    $('dashRefList').innerHTML = '<li class="muted">Login to see your referrals.</li>';
+    $('wdList').innerHTML = '<li class="muted">Login to see your requests.</li>';
+    $('notifList').innerHTML = '<li class="muted">Login to see notifications.</li>';
+    const badge = $('notifCount');
+    if (badge) badge.style.display = 'none';
+    $('profileBody').style.display = 'none';
+    $('profileToggleBtn').textContent = 'Open profile';
+    $('wdVerifyCard').style.display = 'none';
+    $('spinList').innerHTML = '<li class="muted">Login to see your spins.</li>';
+    $('cbGames').innerHTML = '<li class="muted">Login to see your games.</li>';
+    $('shareRefLine').textContent = 'Login to get your personal referral code.';
     if (showLogin) {
       // Logout path: land on the Login form, never the register form.
       $('loginBox').style.display = 'block';
@@ -844,10 +890,13 @@
   }
   // One logout path for both buttons (account chip + top nav): end the
   // server session too (best-effort — the local token is cleared and the
-  // Login form shown even if the call fails).
+  // Login form shown even if the call fails), then go back to the HOME
+  // view so the user lands on the landing page with the Login form
+  // visible — never stuck on the member view they were on.
   async function doLogout() {
     try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* best-effort */ }
     setLoggedOut(true);
+    show('home');
     msg('Logged out.');
   }
 
@@ -860,6 +909,31 @@
     e.preventDefault();
     $('registerBox').style.display = 'none';
     $('loginBox').style.display = 'block';
+  });
+
+  // ---------- profile area (My Account): sensitive details live here,
+  // closed by default — the dashboard shows only non-sensitive content.
+  $('profileToggleBtn').addEventListener('click', () => {
+    const open = $('profileBody').style.display === 'none';
+    $('profileBody').style.display = open ? 'block' : 'none';
+    $('profileToggleBtn').textContent = open ? 'Close profile' : 'Open profile';
+  });
+
+  // ---------- notifications bell (Facebook-style): bell in the top bar
+  // with the unread-count badge; tap opens the list as a dropdown panel,
+  // tap again (or outside the panel) closes it.
+  $('notifBellBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const panel = $('notifPanel');
+    const open = panel.style.display === 'none';
+    panel.style.display = open ? 'block' : 'none';
+    if (open) loadNotifications();
+  });
+  document.addEventListener('click', (e) => {
+    const panel = $('notifPanel');
+    if (panel.style.display === 'none') return;
+    if (e.target.closest('#notifPanel') || e.target.closest('#notifBellBtn')) return;
+    panel.style.display = 'none';
   });
 
   // ---------- share (the site + your referral link) ----------
@@ -881,10 +955,31 @@
   });
   $('logoutBtn').addEventListener('click', doLogout);
   $('navLogoutBtn').addEventListener('click', doLogout);
+  // Account chip on the home page: one tap opens My Account (the Play
+  // games card is the first card there) — a second path besides the nav
+  // tab, so the dashboard is unmissable on a phone.
+  $('chipAccountBtn').addEventListener('click', () => show('account'));
   // Dashboard game cards (My Account view): open the real games.
   $('dashTradeBtn').addEventListener('click', () => show('trading'));
   $('dashWheelBtn').addEventListener('click', () => show('wheel'));
   $('dashCbBtn').addEventListener('click', () => show('codebreaker'));
+  // Dashboard referral card (My Account view): same referral link as the
+  // landing share section — location.origin + '/?ref=' + code.
+  $('dashCopyRefBtn').addEventListener('click', async () => {
+    const ref = state.account ? state.account.referralCode : 'EXP-6CV2E3';
+    const link = location.origin + '/?ref=' + ref;
+    try {
+      await navigator.clipboard.writeText(link);
+      msg('Referral link copied: ' + link);
+    } catch (e) {
+      const ta = document.createElement('textarea');
+      ta.value = link;
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); msg('Referral link copied: ' + link); } catch (e2) { msg('Copy this link: ' + link, false); }
+      document.body.removeChild(ta);
+    }
+  });
 
   $('loginBtn').addEventListener('click', async () => {
     try {
@@ -908,9 +1003,9 @@
       });
       msg(d.emailSent
         ? 'Registered. Your 6-digit code was emailed to you — enter it on the Verify page.'
-        : 'Registered. Your 6-digit code will be forwarded to you — enter it on the Verify page.');
+        : 'Registered. Your 6-digit code will be forwarded to you — enter it in the Verify section under Withdraw.');
       $('verifyEmail').value = $('regEmail').value;
-      show('verify');
+      show('withdraw');
     } catch (e) { msg(errText(e), false); }
   });
 
@@ -940,6 +1035,16 @@
       $('refList').innerHTML = d.referrals.length
         ? d.referrals.map((x) => '<li><span>' + esc(x.name) + '</span><span class="badge ' + (x.verified ? 'green' : 'gold') + '">' + (x.verified ? 'Verified' : 'Pending') + '</span></li>').join('')
         : '<li class="muted">No referrals yet.</li>';
+      // Referral section under My Account (dashboard): same data as the
+      // Referral tab — code, copy link, stats, referred list. The bonus
+      // is flat 10 XP per verified referral, paid in Cash.
+      $('dashRefCode').textContent = d.account.referralCode;
+      $('dashRefCount').textContent = d.verifiedReferrals + ' verified';
+      $('dashRefBonus').textContent = fmt(d.verifiedReferrals * 10) + ' XP';
+      $('dashRefMilestone').textContent = d.milestoneProgress;
+      $('dashRefList').innerHTML = d.referrals.length
+        ? d.referrals.map((x) => '<li><span>' + esc(x.name) + '</span><span class="badge ' + (x.verified ? 'green' : 'gold') + '">' + (x.verified ? 'Verified' : 'Pending') + '</span></li>').join('')
+        : '<li class="muted">No referrals yet.</li>';
       $('moveRule').textContent = d.account.feeUnlocked
         ? 'Your ATM → Cash route is unlocked (one-time fee already paid).'
         : (d.account.cashXp >= 30 || d.verifiedReferrals >= 3)
@@ -954,8 +1059,11 @@
         '<div class="kv"><span>Verified</span><b>' + (d.account.verified ? 'Yes' : 'No') + '</b></div>' +
         '<div class="kv"><span>ATM → Cash fee</span><b>' + (d.account.feeUnlocked ? 'Unlocked' : 'Not paid yet') + '</b></div>' +
         (d.account.goldGrams > 0 ? '<div class="kv"><span>Gold held (old)</span><b>' + fmt(d.account.goldGrams) + ' g — converts to XP once a gold price is saved</b></div>' : '');
-      $('verifyInline').style.display = d.account.verified ? 'none' : 'block';
-      if (!d.account.verified) $('vEmail').value = d.account.email;
+      // Verification lives under Withdraw: show the Verify card there
+      // when the account is unverified (verification is needed before
+      // withdrawing), hide it once verified.
+      $('wdVerifyCard').style.display = d.account.verified ? 'none' : 'block';
+      if (!d.account.verified) $('verifyEmail').value = d.account.email;
       $('apCurrent').textContent = d.antiPhishingCode || 'Not set yet';
       const led = await api('/api/ledger');
       $('ledgerList').innerHTML = led.ledger.length
@@ -975,12 +1083,6 @@
     msg(d.already ? 'Already verified.' : 'Account verified. Your referrer earned 10 XP.');
     loadMe();
   }
-  $('verifyBtn').addEventListener('click', async () => {
-    try { await doVerify($('vEmail').value, $('vCode').value); } catch (e) { msg(errText(e), false); }
-  });
-  $('resendBtn').addEventListener('click', async () => {
-    try { await api('/api/resend-code', { method: 'POST', body: { email: $('vEmail').value, channel: 'sms' } }); msg('A new code was generated. Ask the owner to forward it.'); } catch (e) { msg(errText(e), false); }
-  });
   $('verifyPageBtn').addEventListener('click', async () => {
     try { await doVerify($('verifyEmail').value, $('verifyCode').value); } catch (e) { msg(errText(e), false); }
   });
@@ -1132,23 +1234,60 @@
     } catch (e) { msg(errText(e), false); }
   });
 
-  // ---------- Trade XP terminal (XP-only: LONG/SHORT, leverage, TP/SL) ----------
+  // ---------- Trade terminal (markets XP + BTC: LONG/SHORT, leverage, TP/SL) ----------
+  // Two markets, same model: margin is staked in XP from ATM. XP
+  // positions price XP in PKR internally; BTC positions price live
+  // BTC/USDT from Binance — the margin is converted to USDT at the live
+  // XP price, P/L is computed in USDT and credited back to ATM in XP at
+  // the live XP price on close. No real BTC is bought or sold on an
+  // exchange — this is the site's own terminal.
   state.tradeDir = 'long';
   state.tradeLev = 10;
   state.tradeMm = 'isolated';
   state.tradeTf = '1h';
+  state.tradeMarket = 'xp';
   state.chartMode = 'candle';
   state.showMA = false;
   state.heroCandles = null;
   state.xpCandles = null;
+  state.btcCandles = null;
   let posPoll = null;
   function stopPosPoll() { if (posPoll) { clearInterval(posPoll); posPoll = null; } }
 
+  // Chart label: XP market keeps "1 XP = 1.3333 USDT"; BTC market shows
+  // "1 BTC = $X" (live BTC price in USDT), one line, nowrap.
   function updateTradePrices() {
     const xp = state.xp;
     if (!xp) return;
-    $('tXpPrice').textContent = formatXpPriceLanding(xp);
-    $('tXpUsd').textContent = xp.xpUsdt ? fmtUsdt4(xp.xpUsdt) + ' USDT' : '—';
+    if (state.tradeMarket === 'btc') {
+      const b = xp.btcUsd;
+      $('tPriceLabel').textContent = '1 BTC price';
+      $('tUsdLabel').textContent = '1 BTC (USDT)';
+      $('tXpPrice').textContent = b ? '1 BTC = $' + fmt(b) : '—';
+      $('tXpUsd').textContent = b ? '$' + fmt(b) + ' USDT' : '—';
+      // 24h High / Low + change from the live BTC klines (last ~24h).
+      const list = (state.market && state.market.BTCUSDT) || [];
+      const win = list.slice(-96);
+      if (win.length >= 2) {
+        const closes = win.map((c) => c.c);
+        $('tXp24hHL').textContent = '$' + fmt(Math.max.apply(null, closes)) + ' / $' + fmt(Math.min.apply(null, closes)) + ' USDT';
+        const chg = heroAssetChange(win);
+        const chgTxt = chg === null ? '—' : (chg >= 0 ? '+' : '') + fmt(chg) + '%';
+        const t24 = $('tXp24h');
+        t24.textContent = chgTxt;
+        t24.className = chg === null ? '' : (chg >= 0 ? 'g' : 'r');
+        $('tXp24hSince').textContent = 'Last 24 hours (Binance BTC/USDT).';
+      } else {
+        $('tXp24hHL').textContent = '—';
+        $('tXp24h').textContent = '—';
+        $('tXp24hSince').textContent = 'BTC candles are loading.';
+      }
+    } else {
+      $('tPriceLabel').textContent = '1 XP price';
+      $('tUsdLabel').textContent = '1 XP (USDT)';
+      $('tXpPrice').textContent = formatXpPriceLanding(xp);
+      $('tXpUsd').textContent = xp.xpUsdt ? fmtUsdt4(xp.xpUsdt) + ' USDT' : '—';
+    }
     if (state.me) $('tAtm').textContent = fmt(state.me.account.atmXp) + ' XP';
     updatePosPreview();
   }
@@ -1157,9 +1296,68 @@
     const margin = parseFloat($('posMargin').value);
     if (!xp || !xp.xpUsdt || !margin || margin <= 0) { $('posPreview').textContent = 'Notional: —'; return; }
     const notional = margin * xp.xpUsdt * state.tradeLev;
-    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' USDT (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmtUsdt4(xp.xpUsdt) + ' USDT)';
+    const btcSize = state.tradeMarket === 'btc' && xp.btcUsd
+      ? ' ≈ ' + (notional / xp.btcUsd).toFixed(6) + ' BTC' : '';
+    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' USDT (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmtUsdt4(xp.xpUsdt) + ' USDT)' + btcSize;
     $('posOpenBtn').textContent = 'Open ' + state.tradeDir.toUpperCase() + ' ' + state.tradeLev + 'x';
   }
+  // Bucket 15m candles into a longer timeframe (n consecutive candles
+  // into one OHLC candle) — used for the BTC chart, whose source is the
+  // 15m Binance klines.
+  function bucketCandles(candles, n) {
+    if (!candles || n <= 1) return candles || [];
+    const out = [];
+    for (let i = 0; i < candles.length; i += n) {
+      const g = candles.slice(i, i + n);
+      if (!g.length) continue;
+      out.push({
+        t: g[0].t,
+        o: g[0].o,
+        h: Math.max.apply(null, g.map((c) => c.h)),
+        l: Math.min.apply(null, g.map((c) => c.l)),
+        c: g[g.length - 1].c,
+        v: g.reduce((s, c) => s + (c.v || 0), 0),
+      });
+    }
+    return out;
+  }
+  // Draw the terminal chart for whichever market is active.
+  function drawTerminalChart() {
+    if (state.tradeMarket === 'btc') {
+      const raw = state.btcCandles || [];
+      const n = state.tradeTf === '1h' ? 4 : state.tradeTf === '1d' ? 96 : 1;
+      drawXpChart(bucketCandles(raw, n), state.xp && state.xp.btcUsd, null,
+        (v) => '$' + fmt(v), 'Live BTC candles are loading — showing the live price.');
+    } else {
+      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+    }
+  }
+  async function loadBtcCandles() {
+    try {
+      // Reuse the landing's live BTC klines when present, else fetch them.
+      let list = (state.market && state.market.BTCUSDT) || null;
+      if (!list || !list.length) {
+        const d = await api('/api/market-candles?symbol=BTCUSDT');
+        list = d.candles || [];
+      }
+      state.btcCandles = list;
+      drawTerminalChart();
+      $('tNote').textContent = (list && list.length < 2)
+        ? 'Live BTC candles are loading — showing the live price.'
+        : 'Live BTC candles from Binance (BTC/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
+    } catch (e) { /* keep placeholders */ }
+  }
+  function loadTerminalChart() {
+    if (state.tradeMarket === 'btc') loadBtcCandles();
+    else loadXpCandles();
+  }
+  function setTradeMarket(market) {
+    state.tradeMarket = market;
+    document.querySelectorAll('.mkt-btn').forEach((x) => x.classList.toggle('active', x.dataset.market === market));
+    updateTradePrices();
+    loadTerminalChart();
+  }
+  document.querySelectorAll('.mkt-btn').forEach((b) => b.addEventListener('click', () => setTradeMarket(b.dataset.market)));
   async function loadXpCandles() {
     try {
       const d = await api('/api/xp-candles?timeframe=' + state.tradeTf);
@@ -1175,23 +1373,30 @@
   }
   async function loadTerminal() {
     await loadPrices(); // first, so the USD rate is set before the chart draws
-    loadXpCandles();
+    loadTerminalChart();
     loadPositions();
     stopPosPoll();
-    posPoll = setInterval(() => { loadXpCandles(); loadPositions(); }, 30000);
+    posPoll = setInterval(() => { loadTerminalChart(); loadPositions(); }, 30000);
   }
   async function loadPositions() {
     if (!state.token) return;
     try {
       const d = await api('/api/positions');
       if (d.atmXp != null) $('tAtm').textContent = fmt(d.atmXp) + ' XP';
+      const posRow = (p) => {
+        const pnl = p.pnlXp >= 0 ? '+' + fmt(p.pnlXp) : '−' + fmt(Math.abs(p.pnlXp));
+        if ((p.market || 'xp') === 'btc') {
+          const usd = (v) => v === null || v === undefined ? '—' : '$' + fmt(v);
+          return '<div class="pos-row"><div><b>BTC ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + usd(p.entryPriceUsdt) + ' USDT' +
+            '<br><span class="muted">Now ' + usd(p.currentPriceUsdt) + ' • Liq ' + usd(p.liquidationPriceUsdt) + ' USDT' + (p.tpPriceUsdt ? ' • TP ' + usd(p.tpPriceUsdt) : '') + (p.slPriceUsdt ? ' • SL ' + usd(p.slPriceUsdt) : '') + ' • P/L ' + (p.pnlUsdt >= 0 ? '+' : '') + fmt(p.pnlUsdt) + ' USDT</span></div>' +
+            '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
+        }
+        return '<div class="pos-row"><div><b>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT' +
+          '<br><span class="muted">Now ' + pkrToUsdt(p.currentPricePkr) + ' USDT • Liq ' + pkrToUsdt(p.liquidationPricePkr) + ' USDT' + (p.tpPricePkr ? ' • TP ' + pkrToUsdt(p.tpPricePkr) : '') + (p.slPricePkr ? ' • SL ' + pkrToUsdt(p.slPricePkr) : '') + '</span></div>' +
+          '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
+      };
       $('posList').innerHTML = d.open.length
-        ? d.open.map((p) => {
-            const pnl = p.pnlXp >= 0 ? '+' + fmt(p.pnlXp) : '−' + fmt(Math.abs(p.pnlXp));
-            return '<div class="pos-row"><div><b>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT' +
-              '<br><span class="muted">Now ' + pkrToUsdt(p.currentPricePkr) + ' USDT • Liq ' + pkrToUsdt(p.liquidationPricePkr) + ' USDT' + (p.tpPricePkr ? ' • TP ' + pkrToUsdt(p.tpPricePkr) : '') + (p.slPricePkr ? ' • SL ' + pkrToUsdt(p.slPricePkr) : '') + '</span></div>' +
-              '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
-          }).join('')
+        ? d.open.map(posRow).join('')
         : '<p class="muted">No open positions.</p>';
       document.querySelectorAll('[data-pos-close]').forEach((el) => el.addEventListener('click', async () => {
         try {
@@ -1201,7 +1406,12 @@
         } catch (e) { msg(errText(e), false); }
       }));
       $('posHistory').innerHTML = d.closed.length
-        ? d.closed.map((p) => '<li><span>' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>').join('')
+        ? d.closed.map((p) => {
+            const label = (p.market || 'xp') === 'btc'
+              ? 'BTC ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ $' + fmt(p.entryPriceUsdt) + ' USDT'
+              : p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT';
+            return '<li><span>' + label + ' • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>';
+          }).join('')
         : '<li class="muted">No trades yet.</li>';
     } catch (e) { /* ignore */ }
   }
@@ -1229,15 +1439,15 @@
     if (b.dataset.tf) {
       state.tradeTf = b.dataset.tf;
       document.querySelectorAll('.tf-btn[data-tf]').forEach((x) => x.classList.toggle('active', x === b));
-      loadXpCandles();
+      loadTerminalChart();
     } else if (b.dataset.chart) {
       state.chartMode = b.dataset.chart;
       document.querySelectorAll('.tf-btn[data-chart]').forEach((x) => x.classList.toggle('active', x === b));
-      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+      drawTerminalChart();
     } else if (b.dataset.ma !== undefined) {
       state.showMA = !state.showMA;
       b.classList.toggle('active', state.showMA);
-      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+      drawTerminalChart();
     }
   }));
   $('posMargin').addEventListener('input', updatePosPreview);
@@ -1245,25 +1455,29 @@
   setDir('long');
   document.querySelector('.tf-btn[data-chart="candle"]').classList.add('active');
   $('posOpenBtn').addEventListener('click', async () => {
-    // TP / SL are typed in USDT (the chart axis unit); the server stores
-    // prices in PKR internally, so convert at submit time.
+    // TP / SL are typed in USDT (the chart axis unit). For XP the server
+    // stores prices in PKR internally, so convert at submit time. For BTC
+    // the server stores USDT directly — send the typed values as-is.
     const rate = state.xp && state.xp.usdPkr;
     const tpUsdt = parseFloat($('posTp').value);
     const slUsdt = parseFloat($('posSl').value);
-    if ((tpUsdt || slUsdt) && !rate) { msg('Live price unavailable — try again in a moment.', false); return; }
+    const isBtc = state.tradeMarket === 'btc';
+    if ((tpUsdt || slUsdt) && !isBtc && !rate) { msg('Live price unavailable — try again in a moment.', false); return; }
     try {
       const d = await api('/api/positions/open', {
         method: 'POST',
         body: {
+          market: state.tradeMarket,
           direction: state.tradeDir,
           marginXp: $('posMargin').value,
           leverage: state.tradeLev,
           marginMode: state.tradeMm,
-          tp: tpUsdt ? Math.round(tpUsdt * rate * 100) / 100 : null,
-          sl: slUsdt ? Math.round(slUsdt * rate * 100) / 100 : null,
+          tp: tpUsdt ? (isBtc ? tpUsdt : Math.round(tpUsdt * rate * 100) / 100) : null,
+          sl: slUsdt ? (isBtc ? slUsdt : Math.round(slUsdt * rate * 100) / 100) : null,
         },
       });
-      msg('Position opened: ' + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + pkrToUsdt(d.entryPricePkr) + ' USDT.');
+      const entryTxt = isBtc ? '$' + fmt(d.entryPriceUsdt) + ' USDT' : pkrToUsdt(d.entryPricePkr) + ' USDT';
+      msg('Position opened: ' + (isBtc ? 'BTC ' : '') + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + entryTxt + '.');
       loadPositions(); loadMe();
     } catch (e) { msg(errText(e), false); }
   });
@@ -1460,7 +1674,7 @@
     sessionStorage.removeItem('xp_owner_token');
     $('ownerBody').style.display = 'none';
     $('ownerLoginBox').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5'].forEach((id) => { $(id).style.display = 'none'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5', 'ownerSupplyCard', 'ownerAccountDetailWrap'].forEach((id) => { $(id).style.display = 'none'; });
     show('home');
   });
   $('ownerRefreshBtn').addEventListener('click', openOwner);
@@ -1468,7 +1682,7 @@
   async function openOwner() {
     $('ownerLoginBox').style.display = 'none';
     $('ownerBody').style.display = 'block';
-    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5'].forEach((id) => { $(id).style.display = 'block'; });
+    ['ownerCodesCard', 'ownerPanels', 'ownerPanels2', 'ownerPanels3', 'ownerPanels4', 'ownerPanels5', 'ownerSupplyCard'].forEach((id) => { $(id).style.display = 'block'; });
     try {
       const d = await api('/api/owner/overview', { owner: true });
       const c = d.counts;
@@ -1478,6 +1692,20 @@
       $('oCash').textContent = fmt(c.total_cash) + ' XP';
       $('oPendWd').textContent = c.pending_withdrawals;
       $('oPendPur').textContent = c.pending_purchases;
+      // Fixed-supply card: total is 10,000 XP by definition; the card
+      // shows the live split (house vs members vs open margins) and a
+      // warning if the actual total ever drifts.
+      try {
+        const s = await api('/api/owner/supply', { owner: true });
+        $('oSupplyTotal').textContent = fmt(s.totalSupply) + ' XP (actual ' + fmt(s.actual) + ')';
+        $('oSupplyHouseAtm').textContent = fmt(s.houseAtm) + ' XP';
+        $('oSupplyHouseCash').textContent = fmt(s.houseCash) + ' XP';
+        $('oSupplyMembers').textContent = fmt(s.membersTotal) + ' XP';
+        $('oSupplyCirc').textContent = fmt(s.circulating) + ' XP';
+        $('oSupplyMargins').textContent = fmt(s.openMargins) + ' XP';
+        if (s.warning) { $('oSupplyWarn').textContent = 'Warning: ' + s.warning; $('oSupplyWarn').style.display = 'block'; }
+        else { $('oSupplyWarn').style.display = 'none'; }
+      } catch (e) { $('oSupplyTotal').textContent = 'Could not load supply.'; }
       const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentUsd: 0, pendingCount: 0 };
       $('oTodaySent').textContent = tw.sentCount;
       $('oTodayXp').textContent = fmt(tw.sentXp) + ' XP';
@@ -1582,9 +1810,57 @@
       }));
       $('ownerAccounts').innerHTML = '<table><tr><th>Name</th><th>Email</th><th>Referral</th><th>ATM</th><th>Cash</th><th>Status</th><th></th></tr>' +
         d.accounts.map((a) => '<tr><td>' + esc(a.name) + ' ' + statusBadge(a.statusTag) + '</td><td>' + esc(a.email) + '</td><td>' + esc(a.referral_code) + '</td><td>' + fmt(a.atm_xp) + '</td><td>' + fmt(a.cash_xp) + '</td><td>' + esc(a.status) + (a.verified ? ' ✓' : '') + '</td>' +
-          '<td><button class="btn ghost" data-suspend="' + a.id + '">' + (a.status === 'suspended' ? 'Unsuspend' : 'Suspend') + '</button> ' +
+          '<td><button class="btn ghost" data-view-account="' + a.id + '">View</button> ' +
+          '<button class="btn ghost" data-suspend="' + a.id + '">' + (a.status === 'suspended' ? 'Unsuspend' : 'Suspend') + '</button> ' +
           '<button class="btn ghost" data-verify-now="' + esc(a.email) + '">Verify now</button> ' +
           '<button class="btn ghost" data-unblock="' + esc(a.email) + '">Unblock</button></td></tr>').join('') + '</table>';
+      // Transfer form: From / To pickers use the same account list.
+      const trOpts = '<option value="">Pick an account…</option>' +
+        d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + '</option>').join('');
+      $('trFrom').innerHTML = trOpts;
+      $('trTo').innerHTML = trOpts;
+      // Render one member's full account into the detail card (shared by
+      // the accounts-list View buttons and the referral-code lookup).
+      function showOwnerAccountDetail(v) {
+        const a = v.account;
+        $('ownerAccountDetail').innerHTML =
+          '<div class="kv"><span>Name</span><b>' + esc(a.name) + '</b></div>' +
+          '<div class="kv"><span>Email</span><b>' + esc(a.email) + '</b></div>' +
+          '<div class="kv"><span>Phone</span><b>' + esc(a.phone || '—') + '</b></div>' +
+          '<div class="kv"><span>Referral code</span><b>' + esc(a.referral_code) + '</b></div>' +
+          '<div class="kv"><span>Verified</span><b>' + (a.verified ? 'Yes' : 'No') + '</b></div>' +
+          '<div class="kv"><span>Status</span><b>' + esc(a.status) + '</b></div>' +
+          '<div class="kv"><span>ATM</span><b>' + fmt(a.atm_xp) + ' XP</b></div>' +
+          '<div class="kv"><span>Cash</span><b>' + fmt(a.cash_xp) + ' XP</b></div>' +
+          '<div class="kv"><span>Verified referrals</span><b>' + v.referrals.verifiedCount + ' of ' + v.referrals.total + '</b></div>' +
+          '<h3 style="margin-top:14px">Referred accounts</h3>' +
+          (v.referrals.list.length ? '<ul class="list">' + v.referrals.list.map((x) => '<li><span>' + esc(x.name) + '</span><span class="badge ' + (x.verified ? 'green' : 'gold') + '">' + (x.verified ? 'Verified' : 'Pending') + '</span></li>').join('') + '</ul>' : '<p class="muted">No referrals yet.</p>') +
+          '<h3 style="margin-top:14px">Open positions</h3>' +
+          (v.positions.filter((p) => p.status === 'open').length ? '<ul class="list">' + v.positions.filter((p) => p.status === 'open').map((p) => '<li><span>' + ((p.market || 'xp') === 'btc' ? 'BTC ' : '') + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.margin_mode + ' • ' + fmt(p.margin_xp) + ' XP</span><b>' + ((p.market || 'xp') === 'btc' ? '$' + fmt(p.entry_price_usdt) : fmt(p.entry_price_pkr) + ' PKR') + '</b></li>').join('') + '</ul>' : '<p class="muted">No open positions.</p>') +
+          '<h3 style="margin-top:14px">Saved wallet addresses</h3>' +
+          (v.payoutAccounts.length ? '<ul class="list">' + v.payoutAccounts.map((w) => '<li><span>' + esc(w.method) + '</span><b>' + esc(w.number) + '</b></li>').join('') + '</ul>' : '<p class="muted">No saved wallet address.</p>') +
+          '<h3 style="margin-top:14px">Recent activity</h3>' +
+          (v.ledger.length ? '<ul class="list">' + v.ledger.map((x) => '<li><span>' + esc(x.note || x.kind) + '<br><span class="muted">' + new Date(x.created_at).toLocaleString() + '</span></span><b>' + (x.amount >= 0 ? '+' : '') + fmt(x.amount) + ' XP</b></li>').join('') + '</ul>' : '<p class="muted">No activity yet.</p>');
+        $('ownerAccountDetailWrap').style.display = 'block';
+        $('ownerAccountDetailWrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+      document.querySelectorAll('[data-view-account]').forEach((el) => el.addEventListener('click', async () => {
+        try {
+          const v = await api('/api/owner/account/' + el.dataset.viewAccount, { owner: true });
+          showOwnerAccountDetail(v);
+        } catch (e) { msg(errText(e), false); }
+      }));
+      // Referral-code lookup: open a member account by entering only
+      // their referral code. Lives only inside this panel (behind the
+      // owner PIN) — there is no lookup on any public page.
+      $('owLookupBtn').addEventListener('click', async () => {
+        const code = $('owLookupCode').value.trim();
+        if (!code) { msg('Enter a referral code.', false); return; }
+        try {
+          const v = await api('/api/owner/account-by-code/' + encodeURIComponent(code), { owner: true });
+          showOwnerAccountDetail(v);
+        } catch (e) { msg(errText(e), false); }
+      });
       document.querySelectorAll('[data-suspend]').forEach((el) => el.addEventListener('click', async () => {
         try { await api('/api/owner/suspend', { owner: true, method: 'POST', body: { accountId: el.dataset.suspend, suspend: el.textContent.trim() === 'Suspend' } }); msg('Updated.'); openOwner(); } catch (e) { msg(errText(e), false); }
       }));
@@ -1641,6 +1917,23 @@
       $('rpPin').value = '';
       msg('PIN reset — login with the new PIN. Withdrawals are locked for 24 hours.');
     } catch (e) { msg(errText(e), false); }
+  });
+
+  // ---------- Owner transfer: move XP from any member's ATM to any
+  // other account's ATM. Authenticated ONLY by the owner PIN (entered
+  // here, verified server-side against the owner PIN) — the member's PIN is
+  // never needed and never asked for.
+  $('trBtn').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/owner/transfer', { owner: true, method: 'POST', body: { fromEmail: $('trFrom').value, toEmail: $('trTo').value, amount: $('trAmount').value, pin: $('trPin').value, note: $('trNote').value } });
+      $('trPin').value = '';
+      msg('Transferred ' + fmt(r.amount) + ' XP from ' + r.fromEmail + ' to ' + r.toEmail + '.');
+      openOwner();
+    } catch (e) { msg(errText(e), false); }
+  });
+  $('ownerDetailCloseBtn').addEventListener('click', () => {
+    $('ownerAccountDetailWrap').style.display = 'none';
+    $('ownerAccountDetail').innerHTML = '';
   });
 
   // ---------- PKR -> USDT conversion record ----------

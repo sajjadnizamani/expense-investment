@@ -60,25 +60,40 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   unlocks it forever. The fee goes to the root (owner) account's ATM.
 - **Transfers** account-to-account land in the receiver's **ATM**.
 - **Direct ATM withdrawal** carries a **15 XP fee** (charged on approval).
-- **Trade XP terminal (XP only — no gold, no other coin):** the terminal
-  trades the XP price itself (stored in PKR internally; displayed in
-  USDT — the chart axis, TP/SL inputs and position rows are all USDT).
-  IQ Option-style layout: big candlestick chart on top
-  (timeframes 15m / 1h / 1d, candle/line toggle, moving-average overlay,
-  current-price line, price + time axes, auto-refresh every 30s),
-  amount + direction controls below, open positions list. Tools like
-  Bitget: LONG / SHORT, leverage 1x / 5x / 10x / 20x / 50x, margin mode
-  Isolated and Cross, optional Take-Profit and Stop-Loss price inputs.
-  Positions are perpetual (no expiry) — closed manually or by TP / SL /
-  liquidation. Margin is staked in XP from ATM (min 2 XP). Notional =
-  margin × entry price × leverage; P/L in PKR = price-move % × notional
-  (LONG gains on a rise, SHORT on a fall); P/L in XP = P/L in PKR ÷
-  current price; on close the ATM is credited margin + P/L. Isolated
-  liquidation loses the staked margin; Cross liquidation also wipes the
-  ATM balance backing it. Gold holdings from the old Gold vs XP trading
-  were converted to XP once, at the last saved gold price
-  (`gold_converted` ledger entries); holdings with no saved price were
-  left untouched, never zeroed.
+- **Trade terminal (markets XP + BTC):** the terminal trades XP and
+  BTC side by side (market switcher XP / BTC; XP trading is unchanged).
+  BTC positions price live BTC/USDT from Binance — the margin is staked
+  in XP from ATM and converted to USDT at the live XP price when opened;
+  BTC notional = margin USDT × leverage ÷ BTC price; P/L is computed in
+  USDT and credited back to ATM in XP at the live XP price on close.
+  The BTC chart shows the live Binance 15m klines (bucketed to 1h/1d
+  when those timeframes are picked); the XP chart shows XP candles as
+  before. Chart label: XP keeps "1 XP = 1.3333 USDT"; BTC shows
+  "1 BTC = $X" (live BTC price in USDT). Leverage 1x/5x/10x/20x/50x,
+  Isolated + Cross, optional TP/SL — same as XP; liquidation rules are
+  the same (isolated: full margin loss; cross: margin + available ATM).
+  Positions show their market (XP or BTC) in the open list and history.
+  **Honest scope: this is the site's own terminal — the same CFD-style
+  model as XP trading (positions in the DB, P/L from live prices). No
+  real BTC is bought or sold on any exchange; nothing here claims real
+  exchange execution.** XP positions price XP itself (stored in PKR
+  internally; displayed in USDT — the chart axis, TP/SL inputs and
+  position rows are all USDT). IQ Option-style layout: big candlestick
+  chart on top (timeframes 15m / 1h / 1d, candle/line toggle,
+  moving-average overlay, current-price line, price + time axes,
+  auto-refresh every 30s), amount + direction controls below, open
+  positions list. Tools like Bitget: LONG / SHORT, leverage 1x / 5x /
+  10x / 20x / 50x, margin mode Isolated and Cross, optional Take-Profit
+  and Stop-Loss price inputs. Positions are perpetual (no expiry) —
+  closed manually or by TP / SL / liquidation. Margin is staked in XP
+  from ATM (min 2 XP). Notional = margin × entry price × leverage; P/L
+  in PKR = price-move % × notional (LONG gains on a rise, SHORT on a
+  fall); P/L in XP = P/L in PKR ÷ current price; on close the ATM is
+  credited margin + P/L. Isolated liquidation loses the staked margin;
+  Cross liquidation also wipes the ATM balance backing it. Gold holdings
+  from the old Gold vs XP trading were converted to XP once, at the last
+  saved gold price (`gold_converted` ledger entries); holdings with no
+  saved price were left untouched, never zeroed.
   **Honest limit: TP / SL / liquidation are evaluated server-side on
   every `GET /api/positions` call (and on close), not by a 24/7 engine.
   The frontend polls positions every 30s while the trading tab is open,
@@ -193,6 +208,98 @@ node seed.js --name "ABC" --email you@example.com --pin 1234
 # referral code defaults to EXP-6CV2E3 (override: ROOT_REFERRAL_CODE=...)
 ```
 
+## Fixed supply (10,000 XP) + the house model
+
+Total XP on the site is **fixed at 10,000, forever**. No XP is ever
+created (no minting): every movement is a transfer between accounts.
+
+- **Definition:** total supply = Σ(every account's ATM + Cash) +
+  Σ(open position margins). `GET /api/owner/supply` returns
+  `{ totalSupply: 10000, actual, houseAtm, houseCash, membersTotal,
+  circulating, openMargins, warning }`, where `circulating` is what
+  members hold (ATM + Cash + open margins) and the house holds the
+  rest. The Owner Panel shows the same split on a supply card, with a
+  warning whenever the actual total drifts from 10,000 (it must not).
+- **The house:** the root account (first account with no referrer —
+  ABC / EXP-6CV2E3) is the house. It holds the unissued tokens, pays
+  every win/bonus, and collects every loss/fee/withdrawal. The 10,000
+  circulate forever and never run out, because every outflow returns
+  to the house, which re-issues.
+- **Migration (one-time, idempotent, in `runSchema`):** if the total is
+  below 10,000, the house ATM is credited with the difference. If it
+  is above 10,000, NOTHING is taken from members — a warning is logged
+  and stored (`owner_settings` key `supply_overage`) for the supply
+  card, so the owner decides. If no root account exists yet, nothing
+  is credited (the next boot after the root exists tops up).
+- **House-funded, in every flow:** issue-tokens deducts from the house
+  ATM; approved token purchases are paid out of the house ATM;
+  referral bonus (flat 10 XP Cash) comes from the house ATM; Lucky
+  Wheel and Code Breaker stakes go to the house ATM and wins are paid
+  from it; trading P/L settles against the house (wins paid from the
+  house ATM, losses and liquidated margins to the house ATM — one
+  `house_settlement` ledger row on the house account per close);
+  withdrawals return the XP to the house ATM on approval (plus the 0.2
+  XP and 15 XP direct-ATM fees); the ATM→Cash one-time 15 XP fee goes
+  to the house ATM; profit distribution and milestone payouts (bonus +
+  investment back) are paid from the house ATM; clawed-back XP returns
+  to the house ATM instead of vanishing; legacy gold holdings convert
+  out of the house ATM.
+- **House-insufficiency rules (safe by default, never mint):**
+  - *Games (rejected BEFORE they start):* a Lucky Wheel bet is
+    rejected (`house_insufficient`) unless the house holds the maximum
+    payout (bet × 10); a Code Breaker game is rejected unless the
+    house holds the maximum payout (stake × 5). A win the house cannot
+    cover at payout time also fails instead of minting (the attempt is
+    not consumed).
+  - *Trading:* a close whose win the house cannot cover fails with
+    `house_insufficient` and the position stays open; the automatic
+    TP/SL/liquidation evaluation skips such a position instead of
+    failing the whole evaluation. Liquidations always settle (the
+    house collects).
+  - *Issue / purchase / profit / milestone:* refused up front with
+    `house_insufficient` when the house cannot cover the amount.
+  - *Referral bonus:* skipped and logged when the house cannot cover
+    the 10 XP — the member is still verified, only the bonus is not
+    paid.
+  - *The house account's own trades* settle internally (it is both
+    sides): only the staked margin returns to its ATM; the P/L is
+    house money either way. This keeps the total exactly 10,000 even
+    if the house account itself trades.
+
+## Audit vs invisibility (admin access)
+
+Two separate paths, by design. The **member path** (member login with
+email + PIN → dashboard) is exactly as if only the member has access.
+The **admin path** (owner login with the owner PIN → Owner Panel →
+referral-code lookup or accounts-list View → any account, plus Transfer
+with only the owner PIN) lives ONLY inside the Owner Panel, behind the
+owner PIN, inside the owner's own logged-in account — never on a public
+page, never from a standalone form, and it ends when the owner logs
+out. The root account is admin-only: it is the account the owner logs
+into to access everything, not a regular member account.
+
+The client must NOT know the owner also has access to their account:
+
+- **No admin-related UI, badge, notice or wording anywhere
+  member-facing** — no "admin"/"owner" wording in any member view,
+  ledger/activity entry, notification, or email. The word "owner" that
+  members already see in the FAQ (approving withdrawals, forwarding
+  codes) describes the site's long-standing approval role, not account
+  access — nothing there reveals the owner can open an account.
+- **Neutral member-facing ledger entries:** an owner-initiated
+  movement looks exactly like an ordinary one on the member's side
+  (owner transfers use the same `transfer_out` / `transfer_in` kinds
+  and "Transfer: sent/received …" notes as member transfers; the
+  issue note is "XP issued"; a clawback reads "XP removed"; a rejected
+  withdrawal reads "Withdrawal of X XP was rejected"). The member's
+  balance still reconciles — nothing reveals who moved it.
+- **Full audit, owner-only:** every owner view and transfer (and every
+  other owner action) is written to `owner_actions` with the full
+  detail (who acted, from which account, to which account, amount,
+  time), visible only in the Owner Panel. The house's own
+  `house_settlement` ledger rows exist for the same reason (the house
+  account's ledger is owner-only).
+
 ## API (all JSON, `/api`)
 
 Public: `GET /health`, `GET /token-price` (now includes 24h XP stats:
@@ -208,10 +315,12 @@ Member (header `Authorization: Bearer <token>`): `GET /me`,
 `POST /payout-accounts`, `GET /payout-accounts`,
 `DELETE /payout-accounts/:id`,
 `POST /move-to-cash`, `POST /send-tokens`, `POST /token-purchase`,
-`GET /purchases`, `POST /positions/open`, `POST /positions/close`,
-`GET /positions`, `POST /wheel`, `POST /codebreaker/start`,
-`POST /codebreaker/guess`, `GET /codebreaker/history`,
-`POST /withdraw`, `POST /withdraw/confirm`, `GET /withdrawals`, `GET /ledger`.
+`GET /purchases`, `POST /positions/open` (body `market`: `xp` | `btc`),
+`POST /positions/close`, `GET /positions` (positions carry `market`;
+BTC rows carry USDT prices + `pnlUsdt`), `POST /wheel`,
+`POST /codebreaker/start`, `POST /codebreaker/guess`,
+`GET /codebreaker/history`, `POST /withdraw`, `POST /withdraw/confirm`,
+`GET /withdrawals`, `GET /ledger`.
 
 The landing also has a public leaderboard (top referrers / top
 traders), an FAQ section, and a PWA manifest (`/manifest.json` +
@@ -227,13 +336,57 @@ Owner (header `Authorization: Bearer <owner-token>`, paths `/api/owner/*`):
 `POST /suspend`, `POST /clawback`, `POST /mark-milestone-paid`,
 `POST /unblock`, `POST /verify-now`, `POST /reset-pin`, `POST /pkr-usdt`,
 `GET /pkr-usdt`, `GET /profit-preview`, `POST /distribute-profit`,
-`GET /wallets`, `POST /wallets`.
+`GET /wallets`, `POST /wallets`,
+`GET /account/:id` (view any member's full account — balances, open
+positions, ledger, referrals, saved wallet addresses; the view is
+audit-logged), `GET /account-by-code/:code` (open a member's full
+account by entering only their referral code — the lookup lives only
+inside the Owner Panel, behind the owner PIN; same audit log),
+`GET /supply` (fixed-supply readout — see below),
+`POST /transfer` (move XP from any member's ATM to any other account's
+ATM — authenticated ONLY by the owner PIN, re-verified server-side;
+the member's PIN is never needed; the full detail is audit-logged in
+`owner_actions`, while the ledger entries on both accounts use neutral
+wording — see "Audit vs invisibility" below). A member session
+calling an owner endpoint gets 403 `owner_forbidden`.
 
 Public: `GET /api/p2p-rate` — live Binance P2P USDT/PKR best BUY rate
 (cached 5 minutes, stale flag when unreachable).
 `GET /api/usdt-address` — the owner's single saved Bitget USDT deposit
 address + network (a receiving address is meant to be shared publicly;
 it returns nothing else owner-related, and nulls when unset).
+
+## Member dashboard layout
+
+- **My Account** shows, in order: the **Play games** card first
+  (Trade XP / Lucky Wheel / Code Breaker buttons opening the real game
+  views), the **My Profile** card (closed by default — account details,
+  security phrase and Change PIN live inside it, never openly on the
+  dashboard), the **Referral** card (own referral code, copy-link button
+  with the same `location.origin + '/?ref=' + code` link as the landing
+  share section, verified-referral count, flat 10 XP bonus earned, and
+  the referred-accounts list), and **Recent activity**. The landing
+  SHARE section and the Referral tab are unchanged.
+- **Verification lives under Withdraw**: the Verify form sits in the
+  Withdraw view (shown only while the account is unverified, with the
+  reason — verification is needed before withdrawing). There is no
+  Verify tab and no verification form on the dashboard.
+- **Notifications** have no nav tab: a **bell in the top bar** (with the
+  unread-count badge) opens the notifications list as a dropdown panel
+  (tap again or outside to close); "Mark all seen" clears the badge via
+  `POST /api/notifications/seen`. The bell shows only when logged in.
+- **Logout goes home**: logging out (either button) ends the server
+  session, clears every member-only surface (balances, positions,
+  ledger, account details, referral data, withdrawal requests), and
+  switches the view back to HOME with the Login form visible.
+- **Account name next to Logout**: the top bar shows the logged-in
+  account holder's name beside the Logout button (truncated on mobile).
+  The account chip on the home page also has a **My Account** button.
+- **Fresh pages, no stale cache**: the HTML document and the app's own
+  JS/CSS are served with `Cache-Control: no-cache, no-store,
+  must-revalidate` (set both in the app and in `vercel.json` headers),
+  so a phone never shows a cached copy from before a deploy. API
+  responses are untouched.
 
 ## Honest limits of this build
 
