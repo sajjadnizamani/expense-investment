@@ -5,7 +5,7 @@
 // If ADMIN_PIN is not set, owner login is refused with owner_pin_not_set.
 const express = require('express');
 const { getPool, withTx, num, statusTagFor, getRootAccount } = require('./db');
-const { getXpPrice, getUsdPkr, round2 } = require('./prices');
+const { getXpPrice, getUsdPkr, getBtcUsd, getGoldUsd, round2 } = require('./prices');
 const auth = require('./auth');
 
 function bad(res, status, error, extra = {}) {
@@ -64,7 +64,7 @@ function router() {
           (SELECT COUNT(*) FROM token_purchases WHERE status='pending') AS pending_purchases,
           (SELECT COUNT(*) FROM verification_codes WHERE used=FALSE AND expires_at > now()) AS pending_codes`),
         pool.query(`SELECT id, name, email, phone, referral_code, referred_by_id, verified, status,
-          atm_xp, cash_xp, gold_grams, fee_unlocked, milestone_reached, created_at
+          atm_xp, cash_xp, game_xp, gold_grams, fee_unlocked, milestone_reached, created_at
           FROM accounts ORDER BY created_at ASC`),
         pool.query(
           `SELECT vc.id, vc.code, vc.channel, vc.purpose, vc.expires_at, vc.created_at,
@@ -148,8 +148,17 @@ function router() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) return bad(res, 400, 'email_invalid');
     if (!/^\d{4,8}$/.test(String(pin || ''))) return bad(res, 400, 'pin_invalid');
     try {
-      const exists = await pool.query('SELECT id FROM accounts WHERE email = $1 OR referral_code = $2', [cleanEmail, String(referralCode || '').trim().toUpperCase()]);
-      if (exists.rows.length) return bad(res, 400, 'account_exists');
+      // One email = one account: the check is case-insensitive, so a
+      // legacy case/whitespace variant of an existing email is refused
+      // with a clear "email already in use" error. The referral-code
+      // clash is a separate error.
+      const emailExists = await pool.query('SELECT id FROM accounts WHERE LOWER(email) = $1', [cleanEmail]);
+      if (emailExists.rows.length) return bad(res, 400, 'email_exists');
+      const wantedCode = String(referralCode || '').trim().toUpperCase();
+      if (wantedCode) {
+        const codeExists = await pool.query('SELECT id FROM accounts WHERE referral_code = $1', [wantedCode]);
+        if (codeExists.rows.length) return bad(res, 400, 'account_exists');
+      }
       let code = String(referralCode || '').trim().toUpperCase();
       if (!code) {
         for (let i = 0; i < 5; i++) {
@@ -187,7 +196,7 @@ function router() {
     if (!email) return bad(res, 400, 'email_required');
     try {
       const out = await withTx(async (c) => {
-        const acc = await c.query('SELECT * FROM accounts WHERE email = $1', [email]);
+        const acc = await c.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [email]);
         if (!acc.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
         const a = acc.rows[0];
         if (a.status !== 'active') throw Object.assign(new Error('account_not_active'), { code: 'account_not_active' });
@@ -368,7 +377,7 @@ function router() {
     if (!amount || amount < 1 || !email) return bad(res, 400, 'invalid_input');
     try {
       const out = await withTx(async (c) => {
-        const acc = await c.query('SELECT * FROM accounts WHERE email = $1', [email]);
+        const acc = await c.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [email]);
         if (!acc.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
         const a = acc.rows[0];
         const col = wallet === 'cash' ? 'cash_xp' : 'atm_xp';
@@ -450,8 +459,8 @@ function router() {
     const email = String(req.body.email || '').trim().toLowerCase();
     const ip = String(req.body.ip || '').trim();
     if (email) {
-      const acc = await pool.query('SELECT last_ip FROM accounts WHERE email = $1', [email]);
-      await pool.query("UPDATE accounts SET failed_pin_attempts = 0, status = 'active' WHERE email = $1 AND status = 'blocked'", [email]);
+      const acc = await pool.query('SELECT last_ip FROM accounts WHERE LOWER(email) = $1', [email]);
+      await pool.query("UPDATE accounts SET failed_pin_attempts = 0, status = 'active' WHERE LOWER(email) = $1 AND status = 'blocked'", [email]);
       if (acc.rows.length && acc.rows[0].last_ip) {
         await pool.query('DELETE FROM ip_blocks WHERE ip = $1', [acc.rows[0].last_ip]);
       }
@@ -468,7 +477,7 @@ function router() {
   r.post('/verify-now', needOwner, async (req, res) => {
     const email = String(req.body.email || '').trim().toLowerCase();
     if (!email) return bad(res, 400, 'email_required');
-    const acc = await pool.query('SELECT * FROM accounts WHERE email = $1', [email]);
+    const acc = await pool.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [email]);
     if (!acc.rows.length) return bad(res, 400, 'account_not_found');
     await pool.query("UPDATE accounts SET verified = TRUE, verified_at = now() WHERE id = $1", [acc.rows[0].id]);
     await ownerAction(pool, 'verify_now', acc.rows[0].id, { email });
@@ -488,7 +497,7 @@ function router() {
     if (!email) return bad(res, 400, 'email_required');
     if (!/^\d{4,8}$/.test(newPin)) return bad(res, 400, 'pin_invalid');
     try {
-      const acc = await pool.query('SELECT id, last_ip FROM accounts WHERE email = $1', [email]);
+      const acc = await pool.query('SELECT id, last_ip FROM accounts WHERE LOWER(email) = $1', [email]);
       if (!acc.rows.length) return bad(res, 404, 'account_not_found');
       const pinHash = await auth.hashPin(newPin);
       await pool.query(
@@ -526,7 +535,7 @@ function router() {
   async function loadAccountDetail(accountId) {
     const acc = await pool.query(
       `SELECT id, name, email, phone, referral_code, referred_by_id, verified, status,
-              atm_xp, cash_xp, gold_grams, fee_unlocked, milestone_reached, created_at
+              atm_xp, cash_xp, game_xp, gold_grams, fee_unlocked, milestone_reached, created_at
        FROM accounts WHERE id = $1`,
       [accountId]
     );
@@ -601,10 +610,127 @@ function router() {
     }
   });
 
+  // Delete a member account (owner order 2026-12-06). Owner PIN session
+  // only. The root account (EXP-6CV2E3) can NEVER be deleted. Before
+  // deleting: open positions are closed at the current price — the
+  // member's Game balance receives margin + P/L with the house as
+  // counterparty (exactly like a manual close, loss capped at the
+  // backing like a liquidation) — then the account's full ATM + Cash +
+  // Game balance returns to the house (root) ATM. The fixed 10,000
+  // supply never changes (the close + the transfer are both pure
+  // transfers). Sessions are invalidated (ON DELETE CASCADE);
+  // referred accounts stay intact (referred_by_id ON DELETE SET NULL);
+  // the freed email may be registered again. Audit-logged in
+  // owner_actions. The deleted account simply stops existing — login
+  // fails; nothing member-facing mentions the delete.
+  r.post('/delete-account', needOwner, async (req, res) => {
+    const accountId = parseInt(req.body.accountId, 10);
+    if (!accountId) return bad(res, 400, 'account_id_invalid');
+    try {
+      const xp = await getXpPrice(pool);
+      const btc = await getBtcUsd(pool);
+      const gold = await getGoldUsd(pool);
+      const out = await withTx(async (c) => {
+        const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [accountId]);
+        if (!acc.rows.length) {
+          const e = new Error('account_not_found'); e.code = 'account_not_found'; throw e;
+        }
+        const a = acc.rows[0];
+        if (a.referral_code === 'EXP-6CV2E3') {
+          const e = new Error('root_delete_forbidden'); e.code = 'root_delete_forbidden'; throw e;
+        }
+        const root = await getRootAccount(c);
+        if (!root.rows.length) {
+          const e = new Error('house_not_found'); e.code = 'house_not_found'; throw e;
+        }
+        const rootId = root.rows[0].id;
+        let houseAtm = num(root.rows[0].atm_xp);
+        let gameAfter = num(a.game_xp);
+        const open = await c.query(
+          "SELECT * FROM positions WHERE account_id = $1 AND status = 'open' ORDER BY opened_at ASC",
+          [accountId]
+        );
+        let closedCount = 0;
+        for (const pos of open.rows) {
+          const market = pos.market || 'xp';
+          const marginXp = num(pos.margin_xp);
+          let pnlXp = 0;
+          if (market === 'btc' || market === 'gold') {
+            const current = market === 'btc' ? btc.btcUsd : gold.goldUsd;
+            const xpUsdt = xp.xpUsdt;
+            if (current && xpUsdt) {
+              const marginUsdt = num(pos.margin_usdt);
+              const entry = num(pos.entry_price_usdt);
+              const notionalUsdt = marginUsdt * pos.leverage;
+              const move = (current - entry) / entry;
+              const signedMove = pos.direction === 'long' ? move : -move;
+              pnlXp = round2(round2(signedMove * notionalUsdt) / xpUsdt);
+            }
+          } else {
+            const current = xp.xpPkr;
+            if (current) {
+              const entry = num(pos.entry_price_pkr);
+              const notionalPkr = marginXp * entry * pos.leverage;
+              const move = (current - entry) / entry;
+              const signedMove = pos.direction === 'long' ? move : -move;
+              pnlXp = round2(round2(signedMove * notionalPkr) / current);
+            }
+          }
+          // Cap a loss at the backing (isolated: margin; cross: margin
+          // + Game balance) — the same rule as a liquidation.
+          const maxLoss = pos.margin_mode === 'cross'
+            ? round2(marginXp + gameAfter)
+            : marginXp;
+          if (pnlXp < -maxLoss) pnlXp = -maxLoss;
+          // No house-insufficiency failure here: a win is paid to the
+          // member and immediately returns to the house with the rest
+          // of the balances, so the net house change is never negative.
+          const creditXp = round2(marginXp + pnlXp);
+          gameAfter = round2(gameAfter + creditXp);
+          houseAtm = round2(houseAtm - pnlXp);
+          if (pnlXp !== 0) {
+            const marketLabel = market === 'btc' ? 'BTC ' : market === 'gold' ? 'Gold ' : '';
+            await ledger(c, rootId, 'house_settlement', -pnlXp, 'atm', houseAtm,
+              'Trade settlement: ' + marketLabel + pos.direction.toUpperCase() + ' ' + pos.leverage + 'x (deleted) — ' + a.name, 'position', pos.id);
+          }
+          await c.query(
+            "UPDATE positions SET status = 'closed', closed_at = now(), close_reason = 'deleted', pnl_xp = $1 WHERE id = $2",
+            [pnlXp, pos.id]
+          );
+          closedCount++;
+        }
+        // Return the full ATM + Cash + Game balance to the house ATM.
+        const returned = round2(num(a.atm_xp) + num(a.cash_xp) + gameAfter);
+        houseAtm = round2(houseAtm + returned);
+        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [houseAtm, rootId]);
+        await ledger(c, rootId, 'account_deleted', returned, 'atm', houseAtm,
+          'Deleted account balances returned: ' + a.name + ' (' + a.email + ') — ATM + Cash + Game + closed positions', 'account', accountId);
+        // Audit-log BEFORE the delete (owner_actions.target_account_id
+        // is ON DELETE SET NULL, so the link would be lost after it).
+        await ownerAction(c, 'delete_account', accountId, {
+          name: a.name, email: a.email, referralCode: a.referral_code,
+          atmReturned: num(a.atm_xp), cashReturned: num(a.cash_xp),
+          gameReturned: gameAfter, positionsClosed: closedCount,
+          totalReturned: returned,
+        });
+        await c.query('DELETE FROM accounts WHERE id = $1', [accountId]);
+        return { name: a.name, email: a.email, referralCode: a.referral_code, positionsClosed: closedCount, totalReturned: returned, houseAtmAfter: houseAtm };
+      });
+      res.json({ ok: true, ...out });
+    } catch (e) {
+      if (e.code === 'account_not_found') return bad(res, 404, 'account_not_found');
+      if (e.code === 'root_delete_forbidden') return bad(res, 400, 'root_delete_forbidden');
+      if (e.code === 'house_not_found') return bad(res, 500, 'server_error');
+      console.error('owner delete-account error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   // Fixed-supply readout (owner order 2026-12-06): total supply is
-  // FIXED at 10,000 XP = every account's ATM + Cash + open position
-  // margins. circulating = what members hold (ATM + Cash + open
-  // margins); the house holds the rest (houseAtm + houseCash).
+  // FIXED at 10,000 XP = every account's ATM + Cash + Game balance +
+  // open position margins. circulating = what members hold (ATM + Cash
+  // + Game + open margins); the house holds the rest (houseAtm +
+  // houseCash + houseGame).
   // warning is set whenever the actual total drifts from 10,000 — it
   // must not, because every movement is a transfer (see README).
   r.get('/supply', needOwner, async (req, res) => {
@@ -612,16 +738,18 @@ function router() {
       const root = await getRootAccount(pool);
       const totals = await pool.query(
         `SELECT COALESCE(SUM(atm_xp),0) AS atm, COALESCE(SUM(cash_xp),0) AS cash,
+                COALESCE(SUM(game_xp),0) AS game,
                 (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS margins
          FROM accounts`
       );
       const t = totals.rows[0];
-      const actual = round2(num(t.atm) + num(t.cash) + num(t.margins));
+      const actual = round2(num(t.atm) + num(t.cash) + num(t.game) + num(t.margins));
       const houseAtm = root.rows.length ? num(root.rows[0].atm_xp) : 0;
       const houseCash = root.rows.length ? num(root.rows[0].cash_xp) : 0;
-      // membersTotal = members' ATM + Cash only (open margins are
+      const houseGame = root.rows.length ? num(root.rows[0].game_xp) : 0;
+      // membersTotal = members' ATM + Cash + Game only (open margins are
       // counted separately, then added into circulating).
-      const membersTotal = round2(num(t.atm) + num(t.cash) - houseAtm - houseCash);
+      const membersTotal = round2(num(t.atm) + num(t.cash) + num(t.game) - houseAtm - houseCash - houseGame);
       const openMargins = num(t.margins);
       const overage = await pool.query("SELECT value FROM owner_settings WHERE key = 'supply_overage'");
       res.json({
@@ -630,6 +758,8 @@ function router() {
         actual,
         houseAtm,
         houseCash,
+        houseGame,
+        gameTotal: num(t.game),
         membersTotal,
         circulating: round2(membersTotal + openMargins),
         openMargins,
@@ -662,9 +792,9 @@ function router() {
     if (!okPin) return bad(res, 401, 'owner_pin_invalid');
     try {
       const out = await withTx(async (c) => {
-        const from = await c.query('SELECT * FROM accounts WHERE email = $1', [fromEmail]);
+        const from = await c.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [fromEmail]);
         if (!from.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
-        const to = await c.query('SELECT * FROM accounts WHERE email = $1', [toEmail]);
+        const to = await c.query('SELECT * FROM accounts WHERE LOWER(email) = $1', [toEmail]);
         if (!to.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
         const f = from.rows[0], t = to.rows[0];
         if (f.status !== 'active' || t.status !== 'active') throw Object.assign(new Error('account_not_active'), { code: 'account_not_active' });

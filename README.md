@@ -53,31 +53,49 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   server-side and returned as `statusTag` in `/me` and the owner
   overview. This is additional to the 4 Dec theme rule (active account
   theme green, inactive dull).
-- **Wallets:** ATM (active tokens) and Cash (referral bonus + withdrawals).
-  Withdrawal is **always via Cash**, minimum **30 XP**.
+- **Wallets:** ATM (active tokens), Cash (referral bonus + withdrawals),
+  and **Game balance** (play money — see below). Withdrawal is **always
+  via Cash**, minimum **30 XP**.
+- **Game balance (2026-12-06, owner order):** games (Lucky Wheel, Code
+  Breaker) and trades draw their stake/margin from the Game balance
+  ONLY — never directly from ATM. The member transfers XP from ATM →
+  Game balance first (minimum **10 XP** per transfer, no maximum;
+  `POST /api/move-to-game`, PIN-verified); winnings and trade close
+  proceeds (margin + P/L) return to the Game balance. The member can
+  move Game balance back to ATM anytime with no minimum
+  (`POST /api/move-from-game`, PIN-verified). Minimum stake/margin is
+  **10 XP** for every game (wheel bet ≥ 10, code-breaker stake ≥ 10)
+  and every trade (margin ≥ 10 XP), enforced server-side. Below the
+  stake/margin the game/trade is refused with "First transfer tokens
+  to your game balance — minimum 10 XP". The Game balance is the
+  member's own allocated XP, not new XP — it is part of the fixed
+  10,000 supply (see below).
 - **ATM → Cash:** free when Cash holds ≥ 30 XP **or** the account has
   ≥ 3 verified direct referrals; otherwise a **one-time 15 XP fee**
   unlocks it forever. The fee goes to the root (owner) account's ATM.
 - **Transfers** account-to-account land in the receiver's **ATM**.
 - **Direct ATM withdrawal** carries a **15 XP fee** (charged on approval).
-- **Trade terminal (markets XP + BTC):** the terminal trades XP and
-  BTC side by side (market switcher XP / BTC; XP trading is unchanged).
-  BTC positions price live BTC/USDT from Binance — the margin is staked
-  in XP from ATM and converted to USDT at the live XP price when opened;
-  BTC notional = margin USDT × leverage ÷ BTC price; P/L is computed in
-  USDT and credited back to ATM in XP at the live XP price on close.
-  The BTC chart shows the live Binance 15m klines (bucketed to 1h/1d
-  when those timeframes are picked); the XP chart shows XP candles as
-  before. Chart label: XP keeps "1 XP = 1.3333 USDT"; BTC shows
-  "1 BTC = $X" (live BTC price in USDT). Leverage 1x/5x/10x/20x/50x,
-  Isolated + Cross, optional TP/SL — same as XP; liquidation rules are
-  the same (isolated: full margin loss; cross: margin + available ATM).
-  Positions show their market (XP or BTC) in the open list and history.
-  **Honest scope: this is the site's own terminal — the same CFD-style
-  model as XP trading (positions in the DB, P/L from live prices). No
-  real BTC is bought or sold on any exchange; nothing here claims real
-  exchange execution.** XP positions price XP itself (stored in PKR
-  internally; displayed in USDT — the chart axis, TP/SL inputs and
+- **Trade terminal (markets XP + BTC + Gold):** the terminal trades XP,
+  BTC and Gold side by side (market switcher XP / BTC / Gold; XP trading
+  is unchanged). BTC and Gold positions price live BTC/USDT and PAXG/USDT
+  from Binance — the margin is staked in XP from the Game balance and converted to
+  USDT at the live XP price when opened; notional = margin USDT ×
+  leverage ÷ market price; P/L is computed in USDT and credited back to
+  ATM in XP at the live XP price on close. The BTC and Gold charts show
+  the live Binance 15m klines (bucketed to 1h/1d when those timeframes
+  are picked); the XP chart shows XP candles as before. Gold falls back
+  to a live line from sampled gold prices when PAXG klines are
+  unavailable. Chart label: XP keeps "1 XP = 1.3333 USDT"; BTC shows
+  "1 BTC = $X" and Gold shows "1 oz Gold = $X" (live prices in USDT).
+  Leverage 1x/5x/10x/20x/50x, Isolated + Cross, optional TP/SL — same as
+  XP; liquidation rules are the same (isolated: full margin loss; cross:
+  margin + available ATM). Positions show their market (XP, BTC or Gold)
+  in the open list and history. **Honest scope: this is the site's own
+  terminal — the same CFD-style model as XP trading (positions in the
+  DB, P/L from live prices). No real BTC or Gold is bought or sold on
+  any exchange; nothing here claims real exchange execution.** XP
+  positions price XP itself (stored in PKR internally; displayed in
+  USDT — the chart axis, TP/SL inputs and
   position rows are all USDT). IQ Option-style layout: big candlestick
   chart on top (timeframes 15m / 1h / 1d, candle/line toggle,
   moving-average overlay, current-price line, price + time axes,
@@ -213,13 +231,14 @@ node seed.js --name "ABC" --email you@example.com --pin 1234
 Total XP on the site is **fixed at 10,000, forever**. No XP is ever
 created (no minting): every movement is a transfer between accounts.
 
-- **Definition:** total supply = Σ(every account's ATM + Cash) +
-  Σ(open position margins). `GET /api/owner/supply` returns
-  `{ totalSupply: 10000, actual, houseAtm, houseCash, membersTotal,
-  circulating, openMargins, warning }`, where `circulating` is what
-  members hold (ATM + Cash + open margins) and the house holds the
-  rest. The Owner Panel shows the same split on a supply card, with a
-  warning whenever the actual total drifts from 10,000 (it must not).
+- **Definition:** total supply = Σ(every account's ATM + Cash + Game
+  balance) + Σ(open position margins). `GET /api/owner/supply` returns
+  `{ totalSupply: 10000, actual, houseAtm, houseCash, houseGame,
+  gameTotal, membersTotal, circulating, openMargins, warning }`, where
+  `circulating` is what members hold (ATM + Cash + Game + open margins)
+  and the house holds the rest. The Owner Panel shows the same split on
+  a supply card, with a warning whenever the actual total drifts from
+  10,000 (it must not).
 - **The house:** the root account (first account with no referrer —
   ABC / EXP-6CV2E3) is the house. It holds the unissued tokens, pays
   every win/bonus, and collects every loss/fee/withdrawal. The 10,000
@@ -299,12 +318,47 @@ The client must NOT know the owner also has access to their account:
   time), visible only in the Owner Panel. The house's own
   `house_settlement` ledger rows exist for the same reason (the house
   account's ledger is owner-only).
+- **Delete account (2026-12-06, owner order):** the Owner Panel
+  accounts list has a Delete button per member account (two taps —
+  the first arms it, the second deletes; the root account has no
+  Delete button and can NEVER be deleted). `POST
+  /api/owner/delete-account` (owner PIN session only; member token →
+  403, no session → 401) closes open positions at the current price
+  (margin + P/L settles like a manual close, loss capped at the
+  backing) and returns the account's full ATM + Cash + Game balance
+  to the house ATM — the 10,000 supply never moves. Sessions are
+  invalidated, referred accounts stay intact, the freed email can
+  register again, and the delete is audit-logged in `owner_actions`
+  (name/email/referral + balances returned). The deleted account
+  simply stops existing (login fails); nothing member-facing mentions
+  the delete.
+- **One email = one account (2026-12-06, owner order):** every email
+  is normalized (trim + lowercase) at registration, owner
+  create-account and login, and every email lookup is
+  case-insensitive (`WHERE LOWER(email) = $1`, inputs already trimmed
+  in JS) — a second account on the same email in any casing is
+  refused with "An account with this email already exists." The Owner
+  Panel Accounts section flags existing case-insensitive duplicate
+  email groups so the admin can delete the extra account with the
+  Delete button above; nothing is ever deleted or merged
+  automatically. No `UNIQUE LOWER(TRIM(email))` index is added — it
+  would fail while a legacy duplicate exists.
+- **Android app (2026-12-06, owner order):** the site links to its own
+  Android app — a "Download App (Android)" button in the top nav and
+  in the hero, pointing to `/Expense-Investment.apk`, which is the
+  built APK hosted in the repo at `public/Expense-Investment.apk`
+  (Vercel serves it from the site itself, so the link never expires).
+  The app (v2.0, package `com.sajjad.expenseinvestment`) is a WebView
+  that loads the LIVE site — the app IS the live site, so login, XP,
+  trading, games and withdrawals all work through it. (The old v1.0
+  APK was a static demo that saved nothing and is NOT linked.) Build
+  notes: `~/workspace/apk/expense-investment/BUILD_NOTES.md`.
 
 ## API (all JSON, `/api`)
 
 Public: `GET /health`, `GET /token-price` (now includes 24h XP stats:
 `xp24hHigh`, `xp24hLow`, `xp24hChangePct`, `xp24hSince`, `xp24hSamples`,
-`xp24hFull`, plus `xpUsdt`, `xpEur`, `xpBtc`, `btcUsd`), `GET /xp-candles`,
+`xp24hFull`, plus `xpUsdt`, `xpEur`, `xpBtc`, `btcUsd`, `goldUsd`), `GET /xp-candles`,
 `GET /market-candles?symbol=BTCUSDT|PAXGUSDT` (real Binance 15m klines;
 Gold falls back to a live line from sampled gold prices), `GET /leaderboard`,
 `POST /register`, `POST /verify`, `POST /resend-code`, `POST /login`.
@@ -315,9 +369,9 @@ Member (header `Authorization: Bearer <token>`): `GET /me`,
 `POST /payout-accounts`, `GET /payout-accounts`,
 `DELETE /payout-accounts/:id`,
 `POST /move-to-cash`, `POST /send-tokens`, `POST /token-purchase`,
-`GET /purchases`, `POST /positions/open` (body `market`: `xp` | `btc`),
+`GET /purchases`, `POST /positions/open` (body `market`: `xp` | `btc` | `gold`),
 `POST /positions/close`, `GET /positions` (positions carry `market`;
-BTC rows carry USDT prices + `pnlUsdt`), `POST /wheel`,
+BTC and Gold rows carry USDT prices + `pnlUsdt`), `POST /wheel`,
 `POST /codebreaker/start`, `POST /codebreaker/guess`,
 `GET /codebreaker/history`, `POST /withdraw`, `POST /withdraw/confirm`,
 `GET /withdrawals`, `GET /ledger`.

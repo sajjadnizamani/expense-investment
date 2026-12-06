@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS accounts (
   status TEXT NOT NULL DEFAULT 'active', -- active | suspended | ended | blocked
   atm_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
   cash_xp NUMERIC(18,2) NOT NULL DEFAULT 0,
+  game_xp NUMERIC(18,2) NOT NULL DEFAULT 0, -- Game balance (2026-12-06):
+  -- XP the member moved from ATM to play with. Games (Lucky Wheel, Code
+  -- Breaker) and trades draw their stake/margin from here ONLY, never
+  -- directly from ATM; winnings and trade proceeds return here. Part of
+  -- the fixed 10,000 supply (ATM + Cash + Game + open margins).
   gold_grams NUMERIC(18,4) NOT NULL DEFAULT 0, -- legacy gold holdings (converted to XP by the one-time migration in db.js; 0 for new accounts)
   fee_unlocked BOOLEAN NOT NULL DEFAULT FALSE,
   failed_pin_attempts INTEGER NOT NULL DEFAULT 0,
@@ -25,6 +30,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   verified_at TIMESTAMPTZ
 );
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS pin_changed_at TIMESTAMPTZ;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS game_xp NUMERIC(18,2) NOT NULL DEFAULT 0;
 -- Anti-phishing code (2026-12-06): a short phrase the member sets (My
 -- Account, PIN-verified). Every OTP email the site sends shows this
 -- phrase, so the member can tell a real email from a fake one. NULL =

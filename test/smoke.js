@@ -315,20 +315,33 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'sara@test.local', pin: '2222' });
     ok('old PIN no longer works', r.status === 401);
 
-    // 11. Lucky wheel: min bet enforced; spin returns a 0-9 result.
-    r = await call('POST', '/api/wheel', { pick: 5, bet: 1 }, aliToken);
-    ok('wheel bet below 2 XP rejected', r.status === 400);
-    r = await call('POST', '/api/wheel', { pick: 5, bet: 2 }, aliToken);
-    ok('wheel spin returns a result 0-9', r.status === 200 && r.data.result >= 0 && r.data.result <= 9 && typeof r.data.won === 'boolean');
+    // 11. Lucky wheel: min bet enforced (10 XP); the bet comes from
+    // the Game balance only — never directly from ATM.
+    r = await call('POST', '/api/wheel', { pick: 5, bet: 9 }, aliToken);
+    ok('wheel bet below 10 XP rejected', r.status === 400 && r.data.error === 'min_bet_10');
+    r = await call('POST', '/api/wheel', { pick: 5, bet: 10 }, aliToken);
+    ok('wheel bet refused without Game balance (transfer first)', r.status === 400 && r.data.error === 'insufficient_game');
+    // Ali: ATM 20, Cash 30 (after §8-§10). Move the whole ATM to Game.
+    r = await call('POST', '/api/move-to-game', { amount: 20, pin: '2222' }, aliToken);
+    ok('Ali moves 20 XP to Game balance', r.status === 200 && r.data.gameAfter === 20 && r.data.atmAfter === 0);
+    r = await call('POST', '/api/wheel', { pick: 5, bet: 10 }, aliToken);
+    ok('wheel spin returns a result 0-9', r.status === 200 && r.data.result >= 0 && r.data.result <= 9 && typeof r.data.won === 'boolean' && typeof r.data.gameAfter === 'number');
+    const aliAfterWheel = await pool.query("SELECT atm_xp FROM accounts WHERE email='ali@test.local'");
+    ok('wheel bet did not touch ATM (still 0)', Number(aliAfterWheel.rows[0].atm_xp) === 0);
 
-    // 11b. Code Breaker (Sara, PIN now 4444; ATM 50, Cash 0).
+    // 11b. Code Breaker (Sara, PIN now 4444; ATM 50, Cash 0, Game 0).
+    // Stakes come from the Game balance only — transfer first.
     r = await call('POST', '/api/login', { email: 'sara@test.local', pin: '4444' });
     ok('Sara re-login for Code Breaker', r.status === 200 && !!r.data.token);
     saraToken = r.data.token;
-    r = await call('POST', '/api/codebreaker/start', { stake: 1 }, saraToken);
-    ok('Code Breaker stake below 2 XP rejected', r.status === 400 && r.data.error === 'min_bet_2');
-    r = await call('POST', '/api/codebreaker/start', { stake: 5 }, saraToken);
-    ok('Code Breaker game started, 8 attempts', r.status === 200 && !!r.data.gameId && r.data.attemptsLeft === 8 && r.data.atmAfter === 45 && r.data.cashAfter === 0);
+    r = await call('POST', '/api/codebreaker/start', { stake: 9 }, saraToken);
+    ok('Code Breaker stake below 10 XP rejected', r.status === 400 && r.data.error === 'min_bet_10');
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, saraToken);
+    ok('Code Breaker stake refused without Game balance (transfer first)', r.status === 400 && r.data.error === 'insufficient_game');
+    r = await call('POST', '/api/move-to-game', { amount: 50, pin: '4444' }, saraToken);
+    ok('Sara moves 50 XP to Game balance', r.status === 200 && r.data.gameAfter === 50 && r.data.atmAfter === 0);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, saraToken);
+    ok('Code Breaker game started, 8 attempts', r.status === 200 && !!r.data.gameId && r.data.attemptsLeft === 8 && r.data.gameAfter === 40);
     const cbGameId = r.data.gameId;
     ok('game start response leaks no secret', !('secret' in r.data));
     // Force a known secret to test feedback incl. duplicate digits.
@@ -342,8 +355,8 @@ async function main() {
       r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '0000' }, saraToken);
     }
     ok('8 wrong tries loses the game and reveals the code', r.status === 200 && r.data.status === 'lost' && r.data.attemptsLeft === 0 && r.data.secret === '1122');
-    const saraAfterLose = await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'");
-    ok('lost stake is not refunded (ATM still 45)', Number(saraAfterLose.rows[0].atm_xp) === 45);
+    const saraAfterLose = await pool.query("SELECT game_xp FROM accounts WHERE email='sara@test.local'");
+    ok('lost stake is not refunded (Game still 40)', Number(saraAfterLose.rows[0].game_xp) === 40);
     r = await call('POST', '/api/codebreaker/guess', { gameId: cbGameId, guess: '1122' }, saraToken);
     ok('guessing a finished game rejected', r.status === 400 && r.data.error === 'game_finished');
     // Win tiers: 5x (<=4 tries), 3x (5-6), 2x (7-8).
@@ -359,22 +372,24 @@ async function main() {
       const w = await call('POST', '/api/codebreaker/guess', { gameId: gid, guess: secret }, saraToken);
       return w;
     }
-    r = await forceWin(2, '1234', 0);
-    ok('win in 1 try pays 5x (stake 2 -> 10 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 1 && r.data.payout === 10 && r.data.atmAfter === 53);
-    r = await forceWin(2, '5678', 4);
-    ok('win in 5 tries pays 3x (stake 2 -> 6 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 5 && r.data.payout === 6 && r.data.atmAfter === 57);
-    r = await forceWin(2, '9012', 6);
-    ok('win in 7 tries pays 2x (stake 2 -> 4 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 7 && r.data.payout === 4 && r.data.atmAfter === 59);
-    // Stake order: ATM first, then Cash.
-    r = await call('POST', '/api/move-to-cash', { amount: 50, pin: '4444' }, saraToken);
-    ok('Sara moves 50 XP to Cash (free, fee unlocked)', r.status === 200 && r.data.atmAfter === 9 && r.data.cashAfter === 50);
+    r = await forceWin(10, '1234', 0);
+    ok('win in 1 try pays 5x (stake 10 -> 50 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 1 && r.data.payout === 50 && r.data.gameAfter === 80);
+    r = await forceWin(10, '5678', 4);
+    ok('win in 5 tries pays 3x (stake 10 -> 30 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 5 && r.data.payout === 30 && r.data.gameAfter === 100);
+    r = await forceWin(10, '9012', 6);
+    ok('win in 7 tries pays 2x (stake 10 -> 20 XP)', r.status === 200 && r.data.status === 'won' && r.data.attemptsUsed === 7 && r.data.payout === 20 && r.data.gameAfter === 110);
+    // Stake order: the Game balance only — ATM and Cash are untouched.
+    const saraBalBefore = await pool.query("SELECT atm_xp, cash_xp, game_xp FROM accounts WHERE email='sara@test.local'");
+    const saraGameBefore = Number(saraBalBefore.rows[0].game_xp);
     r = await call('POST', '/api/codebreaker/start', { stake: 10 }, saraToken);
-    ok('stake takes ATM first (9) then Cash (1)', r.status === 200 && r.data.atmAfter === 0 && r.data.cashAfter === 49);
+    ok('stake draws from Game balance only (ATM + Cash untouched)', r.status === 200 && r.data.gameAfter === saraGameBefore - 10);
+    const saraBalAfterStake = await pool.query("SELECT atm_xp, cash_xp FROM accounts WHERE email='sara@test.local'");
+    ok('ATM and Cash unchanged by a stake', Number(saraBalAfterStake.rows[0].atm_xp) === Number(saraBalBefore.rows[0].atm_xp) && Number(saraBalAfterStake.rows[0].cash_xp) === Number(saraBalBefore.rows[0].cash_xp));
     const cbOpenId = r.data.gameId;
     await pool.query("UPDATE code_breaker_games SET secret = '4321' WHERE id = $1", [cbOpenId]);
     r = await call('POST', '/api/codebreaker/guess', { gameId: cbOpenId, guess: '4321' }, saraToken);
-    ok('stake-order game won 5x back to ATM', r.status === 200 && r.data.status === 'won' && r.data.payout === 50 && r.data.atmAfter === 50);
-    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, saraToken);
+    ok('stake-order game won 5x back to Game balance', r.status === 200 && r.data.status === 'won' && r.data.payout === 50 && r.data.gameAfter === saraGameBefore + 40);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, saraToken);
     const cbStillOpen = r.data.gameId;
     r = await call('GET', '/api/codebreaker/history', null, saraToken);
     const openGame = r.data.games.find((g) => g.id === cbStillOpen);
@@ -449,7 +464,7 @@ async function main() {
     const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     ok('app.js has no pricing formula text', !/yuan/i.test(appJs));
     ok('status badge renders next to the member name', appJs.includes("esc(d.account.name) + ' ' + statusBadge(d.statusTag)"));
-    ok('status badge renders next to owner-list names', appJs.includes("esc(a.name) + ' ' + statusBadge(a.statusTag)"));
+    ok('status badge renders next to owner-list names', appJs.includes("statusBadge(a.statusTag) + '</td><td>' + esc(a.email)"));
     const stylesCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
     ok('badge colours defined (grey / green / blue)', stylesCss.includes('.vbadge') && stylesCss.includes('.vbadge.active') && stylesCss.includes('.vbadge.withdraw'));
     ok('unconverted gold shows read-only in My Account', appJs.includes('goldGrams > 0') && appJs.includes('converts to XP once a gold price is saved'));
@@ -514,24 +529,25 @@ async function main() {
     r = await call('GET', '/api/xp-candles?timeframe=banana');
     ok('bad timeframe falls back to 15m', r.status === 200 && r.data.tf === '15m');
 
-    // (c) Positions: open/close math, TP/SL, liquidations.
-    // Sara: ATM 48, Cash 49 (after 11b). Top up 200 ATM -> 248.
+    // (c) Positions: open/close math, TP/SL, liquidations. Margins come
+    // from the Game balance only — never directly from ATM.
+    // Sara: ATM 0, Cash 0, Game 140 (after 11b). Top up 200 ATM -> 200.
     r = await call('POST', '/api/owner/issue-tokens', { email: 'sara@test.local', amount: 200, wallet: 'atm', note: 'positions test' }, ownerToken);
-    ok('Sara topped up for positions', r.status === 200 && r.data.balanceAfter === 248);
-    const saraAtm = async () => Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='sara@test.local'")).rows[0].atm_xp);
+    ok('Sara topped up for positions', r.status === 200 && r.data.balanceAfter === 200);
+    const saraGame = async () => Number((await pool.query("SELECT game_xp FROM accounts WHERE email='sara@test.local'")).rows[0].game_xp);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 1, leverage: 10, marginMode: 'isolated' }, saraToken);
-    ok('margin below 2 XP rejected', r.status === 400 && r.data.error === 'min_margin_2');
+    ok('margin below 10 XP rejected', r.status === 400 && r.data.error === 'min_margin_10');
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 99999, leverage: 10, marginMode: 'isolated' }, saraToken);
-    ok('margin above ATM rejected', r.status === 400 && r.data.error === 'insufficient_atm');
+    ok('margin above Game balance rejected', r.status === 400 && r.data.error === 'insufficient_game');
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 3, marginMode: 'isolated' }, saraToken);
     ok('leverage outside 1/5/10/20/50 rejected', r.status === 400 && r.data.error === 'leverage_invalid');
     // LONG win: entry 360, price +10% to 396 -> P/L +3600 PKR = +9.09 XP.
     await setXpPrice(360);
-    let atmBefore = await saraAtm();
+    let gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
     ok('LONG 10x opened at 360, margin staked', r.status === 200 && r.data.entryPricePkr === 360 && r.data.status === 'open');
     const longId = r.data.positionId;
-    ok('ATM debited by the margin', (await saraAtm()) === atmBefore - 10);
+    ok('Game balance debited by the margin', (await saraGame()) === gameBefore - 10);
     r = await call('GET', '/api/positions', null, saraToken);
     const liqLong = r.data.open.find((p) => p.id === longId);
     ok('isolated LONG liquidation price is 324', !!liqLong && liqLong.liquidationPricePkr === 324 && liqLong.notionalPkr === 36000);
@@ -541,10 +557,10 @@ async function main() {
     ok('LONG +10% move: P/L +3600 PKR / +9.09 XP / +100%', !!longLive && longLive.pnlPkr === 3600 && longLive.pnlXp === 9.09 && longLive.pnlPct === 100);
     r = await call('POST', '/api/positions/close', { positionId: longId }, saraToken);
     ok('manual close credits margin + P/L (10 + 9.09)', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09);
-    ok('ATM after LONG win', (await saraAtm()) === atmBefore + 9.09);
+    ok('Game balance after LONG win', (await saraGame()) === gameBefore + 9.09);
     // SHORT win: entry 360, price -10% to 324 -> P/L +1800 PKR = +5.56 XP.
     await setXpPrice(360);
-    atmBefore = await saraAtm();
+    gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
     ok('SHORT 5x opened at 360', r.status === 200 && r.data.entryPricePkr === 360);
     const shortId = r.data.positionId;
@@ -554,10 +570,10 @@ async function main() {
     ok('SHORT -10% move: P/L +1800 PKR / +5.56 XP', !!shortLive && shortLive.pnlPkr === 1800 && shortLive.pnlXp === 5.56);
     r = await call('POST', '/api/positions/close', { positionId: shortId }, saraToken);
     ok('SHORT close credits margin + P/L (10 + 5.56)', r.status === 200 && r.data.pnlXp === 5.56 && r.data.creditXp === 15.56);
-    ok('ATM after SHORT win', (await saraAtm()) === atmBefore + 5.56);
+    ok('Game balance after SHORT win', (await saraGame()) === gameBefore + 5.56);
     // LONG loss: entry 360, price to 342 -> P/L -900 PKR = -2.63 XP.
     await setXpPrice(360);
-    atmBefore = await saraAtm();
+    gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, saraToken);
     ok('LONG 5x opened for the loss test', r.status === 200);
     const lossId = r.data.positionId;
@@ -567,10 +583,10 @@ async function main() {
     ok('LONG -5% move: P/L -900 PKR / -2.63 XP', !!lossLive && lossLive.pnlPkr === -900 && lossLive.pnlXp === -2.63);
     r = await call('POST', '/api/positions/close', { positionId: lossId }, saraToken);
     ok('LONG loss close credits margin + P/L (10 - 2.63)', r.status === 200 && r.data.pnlXp === -2.63 && r.data.creditXp === 7.37);
-    ok('ATM after LONG loss', (await saraAtm()) === atmBefore - 2.63);
+    ok('Game balance after LONG loss', (await saraGame()) === gameBefore - 2.63);
     // TP hit (LONG): entry 360, TP 380, price 385 -> closed 'tp'.
     await setXpPrice(360);
-    atmBefore = await saraAtm();
+    gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 380, sl: 330 }, saraToken);
     ok('LONG with TP 380 / SL 330 opened', r.status === 200);
     const tpId = r.data.positionId;
@@ -578,10 +594,10 @@ async function main() {
     r = await call('GET', '/api/positions', null, saraToken);
     const tpClosed = r.data.closed.find((p) => p.id === tpId);
     ok('TP hit closes the position with reason tp (+6.49 XP)', !!tpClosed && tpClosed.closeReason === 'tp' && tpClosed.pnlXp === 6.49 && !r.data.open.find((p) => p.id === tpId));
-    ok('ATM after TP close (net +6.49: -10 margin + 16.49 credit)', (await saraAtm()) === Math.round((atmBefore + 6.49) * 100) / 100);
+    ok('Game balance after TP close (net +6.49: -10 margin + 16.49 credit)', (await saraGame()) === Math.round((gameBefore + 6.49) * 100) / 100);
     // SL hit (SHORT): entry 360, SL 380, price 385 -> closed 'sl'.
     await setXpPrice(360);
-    atmBefore = await saraAtm();
+    gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated', sl: 380 }, saraToken);
     ok('SHORT with SL 380 opened', r.status === 200);
     const slId = r.data.positionId;
@@ -589,10 +605,10 @@ async function main() {
     r = await call('GET', '/api/positions', null, saraToken);
     const slClosed = r.data.closed.find((p) => p.id === slId);
     ok('SL hit closes the position with reason sl (-6.49 XP)', !!slClosed && slClosed.closeReason === 'sl' && slClosed.pnlXp === -6.49);
-    ok('ATM after SL close (net -6.49: -10 margin + 3.51 credit)', (await saraAtm()) === Math.round((atmBefore - 6.49) * 100) / 100);
+    ok('Game balance after SL close (net -6.49: -10 margin + 3.51 credit)', (await saraGame()) === Math.round((gameBefore - 6.49) * 100) / 100);
     // Isolated liquidation: LONG 10x, price to the 324 liquidation price.
     await setXpPrice(360);
-    atmBefore = await saraAtm();
+    gameBefore = await saraGame();
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, saraToken);
     ok('LONG opened for isolated liquidation', r.status === 200);
     const liqId = r.data.positionId;
@@ -600,8 +616,9 @@ async function main() {
     r = await call('GET', '/api/positions', null, saraToken);
     const liqClosed = r.data.closed.find((p) => p.id === liqId);
     ok('isolated liquidation: reason liquidation, P/L -10 XP (margin lost)', !!liqClosed && liqClosed.closeReason === 'liquidation' && liqClosed.pnlXp === -10);
-    ok('ATM after isolated liquidation (margin gone, nothing back)', (await saraAtm()) === Math.round((atmBefore - 10) * 100) / 100);
-    // Cross liquidation: fresh member, ATM 30, LONG 10x cross, margin 10.
+    ok('Game balance after isolated liquidation (margin gone, nothing back)', (await saraGame()) === Math.round((gameBefore - 10) * 100) / 100);
+    // Cross liquidation: fresh member, 30 XP moved to the Game balance,
+    // LONG 10x cross, margin 10 (backing = Game 20).
     r = await call('POST', '/api/owner/create-account', {
       name: 'Cross Test', email: 'cross@test.local', phone: '03000000006', pin: '2222',
     }, ownerToken);
@@ -611,19 +628,21 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'cross@test.local', pin: '2222' });
     ok('cross member login works', r.status === 200 && !!r.data.token);
     const crossToken = r.data.token;
+    r = await call('POST', '/api/move-to-game', { amount: 30, pin: '2222' }, crossToken);
+    ok('cross member moves 30 XP to Game balance', r.status === 200 && r.data.gameAfter === 30 && r.data.atmAfter === 0);
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, crossToken);
     ok('LONG 10x Cross opened', r.status === 200);
     const crossId = r.data.positionId;
     r = await call('GET', '/api/positions', null, crossToken);
     const crossLive = r.data.open.find((p) => p.id === crossId);
-    ok('cross liquidation price is 252 (margin 10 + ATM 20 backing)', !!crossLive && crossLive.liquidationPricePkr === 252);
+    ok('cross liquidation price is 252 (margin 10 + Game 20 backing)', !!crossLive && crossLive.liquidationPricePkr === 252);
     await setXpPrice(250);
     r = await call('GET', '/api/positions', null, crossToken);
     const crossClosed = r.data.closed.find((p) => p.id === crossId);
-    ok('cross liquidation: reason liquidation, P/L -30 XP (margin + ATM lost)', !!crossClosed && crossClosed.closeReason === 'liquidation' && crossClosed.pnlXp === -30);
-    const crossAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='cross@test.local'");
-    ok('cross liquidation wipes the ATM balance to 0', Number(crossAtm.rows[0].atm_xp) === 0);
+    ok('cross liquidation: reason liquidation, P/L -30 XP (margin + Game lost)', !!crossClosed && crossClosed.closeReason === 'liquidation' && crossClosed.pnlXp === -30);
+    const crossGame = await pool.query("SELECT game_xp FROM accounts WHERE email='cross@test.local'");
+    ok('cross liquidation wipes the Game balance to 0', Number(crossGame.rows[0].game_xp) === 0);
     // Trade history lists every closed position with its reason.
     r = await call('GET', '/api/positions', null, saraToken);
     const reasons = r.data.closed.map((p) => p.closeReason);
@@ -1431,10 +1450,11 @@ async function main() {
     ok('new session works after re-login', r.status === 200 && r.data.account.email === 'ali@test.local');
 
     // 33. BTC market in the terminal (owner order 2026-12-06): BTC
-    // trades ALONGSIDE XP (XP stays). Margin is staked in XP from ATM,
-    // converted to USDT at the live XP price; P/L is computed in USDT
-    // and credited back to ATM in XP. Seeded: BTC $90,000, 1 XP =
-    // 1.3333 USDT — margin 10 XP = 13.33 USDT, notional at 10x = 133.30.
+    // trades ALONGSIDE XP (XP stays). Margin is staked in XP from the
+    // Game balance, converted to USDT at the live XP price; P/L is
+    // computed in USDT and credited back to the Game balance in XP.
+    // Seeded: BTC $90,000, 1 XP = 1.3333 USDT — margin 10 XP =
+    // 13.33 USDT, notional at 10x = 133.30.
     await pool.query(
       `INSERT INTO price_cache (key, value_json, updated_at) VALUES
        ('xp', '{"xpPkr":368.21,"xpUsdt":1.3333,"xpEur":1.2318}'::jsonb, now()),
@@ -1454,7 +1474,9 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'btc@test.local', pin: '2222' });
     ok('BTC member login works', r.status === 200 && !!r.data.token);
     const btcToken = r.data.token;
-    const btcAtm = async () => Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='btc@test.local'")).rows[0].atm_xp);
+    const btcGame = async () => Number((await pool.query("SELECT game_xp FROM accounts WHERE email='btc@test.local'")).rows[0].game_xp);
+    r = await call('POST', '/api/move-to-game', { amount: 100, pin: '2222' }, btcToken);
+    ok('BTC member moves 100 XP to Game balance', r.status === 200 && r.data.gameAfter === 100 && r.data.atmAfter === 0);
     // Market switcher + chart source per market (frontend).
     const home16 = await (await fetch(base + '/')).text();
     ok('terminal has the XP / BTC market switcher', home16.includes('data-market="xp"') && home16.includes('data-market="btc"'));
@@ -1463,11 +1485,11 @@ async function main() {
     ok('BTC chart label is "1 BTC = $X" (live price, one line)', appJs16.includes("'1 BTC = $' + fmt(b)") && appJs16.includes("if (state.tradeMarket === 'btc')"));
     ok('terminal sends the market with every open', appJs16.includes('market: state.tradeMarket,'));
     // LONG win: entry 90000, +10% to 99000 -> P/L +13.33 USDT = +10 XP.
-    let btcBefore = await btcAtm();
+    let btcBefore = await btcGame();
     r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
     ok('BTC LONG 10x opened: margin 10 XP = 13.33 USDT @ $90000', r.status === 200 && r.data.market === 'btc' && r.data.marginUsdt === 13.33 && r.data.entryPriceUsdt === 90000 && r.data.status === 'open');
     const btcLongId = r.data.positionId;
-    ok('BTC margin staked from ATM', (await btcAtm()) === btcBefore - 10);
+    ok('BTC margin staked from Game balance', (await btcGame()) === btcBefore - 10);
     r = await call('GET', '/api/positions', null, btcToken);
     const btcOpen = r.data.open.find((p) => p.id === btcLongId);
     ok('open BTC position carries market btc + live USDT price', !!btcOpen && btcOpen.market === 'btc' && btcOpen.currentPriceUsdt === 90000 && btcOpen.liquidationPriceUsdt === 81000);
@@ -1477,9 +1499,9 @@ async function main() {
     ok('BTC LONG +10%: P/L +13.33 USDT / +10 XP / +100%', !!btcLive && btcLive.pnlUsdt === 13.33 && btcLive.pnlXp === 10 && btcLive.pnlPct === 100);
     r = await call('POST', '/api/positions/close', { positionId: btcLongId }, btcToken);
     ok('BTC LONG close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
-    ok('ATM after BTC LONG win', (await btcAtm()) === btcBefore + 10);
+    ok('Game balance after BTC LONG win', (await btcGame()) === btcBefore + 10);
     // SHORT win: entry 90000, -10% to 81000 -> P/L +13.33 USDT = +10 XP.
-    btcBefore = await btcAtm();
+    btcBefore = await btcGame();
     await setBtcPrice(90000);
     r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
     ok('BTC SHORT 10x opened at $90000', r.status === 200 && r.data.market === 'btc');
@@ -1492,7 +1514,7 @@ async function main() {
     ok('BTC SHORT close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
     // TP hit (BTC LONG): entry 90000, TP 99000, price 99000 -> 'tp'.
     await setBtcPrice(90000);
-    btcBefore = await btcAtm();
+    btcBefore = await btcGame();
     r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 99000, sl: 81000 }, btcToken);
     ok('BTC LONG with TP 99000 / SL 81000 opened', r.status === 200);
     const btcTpId = r.data.positionId;
@@ -1502,7 +1524,7 @@ async function main() {
     ok('BTC TP hit closes with reason tp (+10 XP)', !!btcTpClosed && btcTpClosed.closeReason === 'tp' && btcTpClosed.pnlXp === 10);
     // Isolated liquidation (BTC LONG 10x): price to 81000, margin lost.
     await setBtcPrice(90000);
-    btcBefore = await btcAtm();
+    btcBefore = await btcGame();
     const rootBeforeLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
     r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, btcToken);
     ok('BTC LONG opened for isolated liquidation', r.status === 200);
@@ -1511,11 +1533,12 @@ async function main() {
     r = await call('GET', '/api/positions', null, btcToken);
     const btcLiqClosed = r.data.closed.find((p) => p.id === btcLiqId);
     ok('BTC isolated liquidation: reason liquidation, P/L -10 XP', !!btcLiqClosed && btcLiqClosed.closeReason === 'liquidation' && btcLiqClosed.pnlXp === -10);
-    ok('ATM after BTC isolated liquidation (margin gone)', (await btcAtm()) === btcBefore - 10);
+    ok('Game balance after BTC isolated liquidation (margin gone)', (await btcGame()) === btcBefore - 10);
     const rootAfterLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
     ok('liquidated BTC margin goes to the house (+10 XP)', rootAfterLiq === rootBeforeLiq + 10);
-    // Cross liquidation (BTC): fresh member, ATM 30, LONG 10x cross,
-    // margin 10. Liq 62993.25 (margin 13.33 + ATM 20 x 1.3333 = 40 USDT).
+    // Cross liquidation (BTC): fresh member, 30 XP in the Game balance,
+    // LONG 10x cross, margin 10. Liq 62993.25 (margin 13.33 + Game 20 x
+    // 1.3333 = 40 USDT).
     r = await call('POST', '/api/owner/create-account', { name: 'BTC Cross', email: 'btccross@test.local', phone: '03000000032', pin: '2222' }, ownerToken);
     ok('BTC cross test account created', r.status === 200 && !!r.data.accountId);
     r = await call('POST', '/api/owner/issue-tokens', { email: 'btccross@test.local', amount: 30, wallet: 'atm', note: 'btc cross test' }, ownerToken);
@@ -1523,6 +1546,8 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'btccross@test.local', pin: '2222' });
     ok('BTC cross member login works', r.status === 200 && !!r.data.token);
     const btcCrossToken = r.data.token;
+    r = await call('POST', '/api/move-to-game', { amount: 30, pin: '2222' }, btcCrossToken);
+    ok('BTC cross member moves 30 XP to Game balance', r.status === 200 && r.data.gameAfter === 30 && r.data.atmAfter === 0);
     await setBtcPrice(90000);
     r = await call('POST', '/api/positions/open', { market: 'btc', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, btcCrossToken);
     ok('BTC LONG 10x Cross opened', r.status === 200);
@@ -1534,8 +1559,8 @@ async function main() {
     r = await call('GET', '/api/positions', null, btcCrossToken);
     const btcCrossClosed = r.data.closed.find((p) => p.id === btcCrossId);
     ok('BTC cross liquidation: reason liquidation, P/L -30 XP', !!btcCrossClosed && btcCrossClosed.closeReason === 'liquidation' && btcCrossClosed.pnlXp === -30);
-    const btcCrossAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='btccross@test.local'");
-    ok('BTC cross liquidation wipes the ATM balance to 0', Number(btcCrossAtm.rows[0].atm_xp) === 0);
+    const btcCrossGame = await pool.query("SELECT game_xp FROM accounts WHERE email='btccross@test.local'");
+    ok('BTC cross liquidation wipes the Game balance to 0', Number(btcCrossGame.rows[0].game_xp) === 0);
     // XP positions are unaffected by the BTC market: same member, XP
     // market, PKR entry price, market field 'xp'.
     await setXpPrice(368.21);
@@ -1636,22 +1661,22 @@ async function main() {
     ok('referral lookup + transfer form live only inside the Owner Panel', home17.indexOf('id="view-owner"') < home17.indexOf('id="owLookupCode"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trFrom"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trPin"'));
 
     // 36. Fixed supply 10,000 + the house model + invisibility (owner
-    // orders 2026-12-06). Total supply = every ATM + Cash + open
-    // position margins = 10,000 forever. No minting: every win, bonus,
-    // issue and payout comes out of the house ATM, and every loss, fee
-    // and withdrawal returns to it. The member never learns the owner
-    // has access: member-facing entries are neutral, the full detail
-    // lives only in the owner audit log.
+    // orders 2026-12-06). Total supply = every ATM + Cash + Game
+    // balance + open position margins = 10,000 forever. No minting:
+    // every win, bonus, issue and payout comes out of the house ATM,
+    // and every loss, fee and withdrawal returns to it. The member
+    // never learns the owner has access: member-facing entries are
+    // neutral, the full detail lives only in the owner audit log.
     const totalSupply = async () => {
       const t = await pool.query(
-        `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) AS b,
+        `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) + COALESCE(SUM(game_xp),0) AS b,
                 (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS m FROM accounts`
       );
       return Math.round((Number(t.rows[0].b) + Number(t.rows[0].m)) * 100) / 100;
     };
     r = await call('GET', '/api/owner/supply', null, ownerToken);
     ok('supply endpoint: fixed 10,000, actual 10,000, no warning', r.status === 200 && r.data.totalSupply === 10000 && r.data.actual === 10000 && r.data.warning === null && typeof r.data.houseAtm === 'number' && typeof r.data.membersTotal === 'number' && typeof r.data.circulating === 'number');
-    ok('supply splits house vs members consistently', Math.round((r.data.houseAtm + r.data.houseCash + r.data.membersTotal + r.data.openMargins) * 100) / 100 === 10000);
+    ok('supply splits house vs members consistently', Math.round((r.data.houseAtm + r.data.houseCash + r.data.houseGame + r.data.membersTotal + r.data.openMargins) * 100) / 100 === 10000 && typeof r.data.gameTotal === 'number');
     r = await call('GET', '/api/owner/supply', null, viewToken);
     ok('supply rejects a member token (403)', r.status === 403 && r.data.error === 'owner_forbidden');
     r = await call('GET', '/api/owner/supply');
@@ -1673,6 +1698,9 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'supply@test.local', pin: '2222' });
     ok('supply member login works', r.status === 200 && !!r.data.token);
     const supplyToken = r.data.token;
+    r = await call('POST', '/api/move-to-game', { amount: 50, pin: '2222' }, supplyToken);
+    ok('supply member moves 50 XP to Game balance first', r.status === 200 && r.data.gameAfter === 50 && r.data.atmAfter === 50);
+    ok('supply stays 10,000 after the Game transfer', (await totalSupply()) === 10000);
     r = await call('POST', '/api/register', { name: 'Supply Ref', email: 'supplyref@test.local', phone: '03000000035', pin: '2222', referralCode: supplyCode, channel: 'sms' });
     ok('supply referral registered', r.status === 200 && !!r.data.accountId);
     const supplyRefCode = (await pool.query(
@@ -1685,10 +1713,10 @@ async function main() {
     r = await call('POST', '/api/login', { email: 'supplyref@test.local', pin: '2222' });
     ok('supply referral login works', r.status === 200 && !!r.data.token);
     const supplyRefToken = r.data.token;
-    r = await call('POST', '/api/wheel', { pick: 3, bet: 2 }, supplyToken);
-    ok('wheel spin settles against the house', r.status === 200 && typeof r.data.won === 'boolean');
+    r = await call('POST', '/api/wheel', { pick: 3, bet: 10 }, supplyToken);
+    ok('wheel spin settles against the house', r.status === 200 && typeof r.data.won === 'boolean' && typeof r.data.gameAfter === 'number');
     ok('supply stays 10,000 after a wheel spin', (await totalSupply()) === 10000);
-    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
     ok('code breaker started (house covers the 5x max payout)', r.status === 200 && !!r.data.gameId);
     const supCbLose = r.data.gameId;
     await pool.query("UPDATE code_breaker_games SET secret = '1234' WHERE id = $1", [supCbLose]);
@@ -1697,12 +1725,12 @@ async function main() {
     }
     ok('code breaker loss keeps the stake in the house', r.status === 200 && r.data.status === 'lost');
     ok('supply stays 10,000 after a code breaker loss', (await totalSupply()) === 10000);
-    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
     ok('second code breaker started', r.status === 200 && !!r.data.gameId);
     const supCbWin = r.data.gameId;
     await pool.query("UPDATE code_breaker_games SET secret = '5678' WHERE id = $1", [supCbWin]);
     r = await call('POST', '/api/codebreaker/guess', { gameId: supCbWin, guess: '5678' }, supplyToken);
-    ok('code breaker win in 1 try pays 5x from the house', r.status === 200 && r.data.status === 'won' && r.data.payout === 10);
+    ok('code breaker win in 1 try pays 5x from the house', r.status === 200 && r.data.status === 'won' && r.data.payout === 50);
     ok('supply stays 10,000 after a code breaker win', (await totalSupply()) === 10000);
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, supplyToken);
@@ -1762,9 +1790,9 @@ async function main() {
     await pool.query("UPDATE accounts SET atm_xp = 5 WHERE email='root@test.local'");
     r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 100, wallet: 'atm', note: 'drain test' }, ownerToken);
     ok('issue fails when the house cannot cover it', r.status === 400 && r.data.error === 'house_insufficient');
-    r = await call('POST', '/api/wheel', { pick: 3, bet: 2 }, supplyToken);
+    r = await call('POST', '/api/wheel', { pick: 3, bet: 10 }, supplyToken);
     ok('wheel bet rejected when the house cannot cover the 10x payout', r.status === 400 && r.data.error === 'house_insufficient');
-    r = await call('POST', '/api/codebreaker/start', { stake: 2 }, supplyToken);
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
     ok('code breaker rejected when the house cannot cover the 5x payout', r.status === 400 && r.data.error === 'house_insufficient');
     const rootCashBeforeSkip = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='root@test.local'")).rows[0].cash_xp);
     r = await call('POST', '/api/register', { name: 'Skip Ref', email: 'skipref@test.local', phone: '03000000036', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
@@ -1781,7 +1809,12 @@ async function main() {
     ok('supply is exactly 10,000 again after restoring the house', (await totalSupply()) === 10000);
     // Invisibility: the member sees a neutral entry, the owner audit
     // log carries the full detail, and no member-facing surface ever
-    // mentions the owner's access.
+    // mentions the owner's access. (The supply member's ATM is empty
+    // after the sequence above — games/trades draw from the Game
+    // balance and the send spent the last 5 ATM — so top it up first.)
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 10, wallet: 'atm', note: 'invisibility top-up' }, ownerToken);
+    ok('supply member topped up for the invisibility transfer', r.status === 200 && r.data.balanceAfter === 10);
+    ok('supply stays 10,000 after the top-up', (await totalSupply()) === 10000);
     r = await call('POST', '/api/owner/transfer', { fromEmail: 'supply@test.local', toEmail: 'supplyref@test.local', amount: 5, pin: '1234', note: 'invisibility test' }, ownerToken);
     ok('owner transfer for the invisibility check', r.status === 200 && r.data.amount === 5);
     r = await call('GET', '/api/ledger', null, supplyRefToken);
@@ -1800,6 +1833,335 @@ async function main() {
     ok('owner supply card + lookup live only inside the Owner Panel', home18.indexOf('id="view-owner"') < home18.indexOf('id="oSupplyTotal"') && home18.indexOf('id="view-owner"') < home18.indexOf('id="owLookupCode"'));
     const appJs18 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
     ok('frontend never names the owner/admin to members', !/admin/i.test(appJs18));
+
+    // 37. Login lands on the account + Gold market in the terminal
+    // (owner order 2026-12-06 — third complaint: "display hi nahi hai").
+    // After a successful login the view switches to the account
+    // dashboard, so the Play games card is visible immediately; a
+    // returning user with a valid token lands there too. Logout still
+    // lands on Home with the Login form. Gold trades alongside XP and
+    // BTC: live PAXG/USDT from Binance, margin in XP from the Game
+    // balance converted at the live XP price, P/L in USDT credited back
+    // to the Game balance in XP. Seeded:
+    // gold $3,800/oz, 1 XP = 1.3333 USDT — margin 10 XP = 13.33 USDT,
+    // notional at 10x = 133.30.
+    const appJs19 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const home19 = await (await fetch(base + '/')).text();
+    const loginRegion = appJs19.slice(appJs19.indexOf("$('loginBtn')"), appJs19.indexOf("$('loginBtn')") + 800);
+    ok('login handler switches to the account view after login', loginRegion.includes("show('account')"));
+    const bootRegion = appJs19.slice(appJs19.lastIndexOf("setLoggedIn(d.account);"), appJs19.lastIndexOf("setLoggedIn(d.account);") + 600);
+    ok('returning user with a valid token lands on the account view', bootRegion.includes("show('account')"));
+    const logoutRegion = appJs19.slice(appJs19.indexOf('function doLogout()'), appJs19.indexOf('function doLogout()') + 900);
+    ok('logout still lands on Home with the Login form', logoutRegion.includes("show('home')"));
+    ok('terminal has the XP / BTC / Gold market switcher', home19.includes('data-market="xp"') && home19.includes('data-market="btc"') && home19.includes('data-market="gold"'));
+    ok('Gold chart label is "1 oz Gold = $X" (live price, one line)', appJs19.includes("'1 oz Gold = $' + fmt(g)"));
+    ok('Gold market loads live PAXG candles (Binance klines)', appJs19.includes("if (state.tradeMarket === 'gold') loadGoldCandles();") && appJs19.includes("'/api/market-candles?symbol=PAXGUSDT'"));
+    // Server: token-price carries goldUsd.
+    await pool.query(
+      `INSERT INTO price_cache (key, value_json, updated_at) VALUES
+       ('goldusd', '{"goldUsd":3800}'::jsonb, now())
+       ON CONFLICT (key) DO UPDATE SET value_json = EXCLUDED.value_json, updated_at = now()`
+    );
+    const setGoldPrice = async (v) => {
+      await pool.query(
+        "UPDATE price_cache SET value_json = $1::jsonb, updated_at = now() WHERE key = 'goldusd'",
+        [JSON.stringify({ goldUsd: v })]
+      );
+    };
+    r = await call('GET', '/api/token-price');
+    ok('token-price returns the live gold price (1 oz Gold)', r.status === 200 && r.data.goldUsd === 3800);
+    r = await call('POST', '/api/owner/create-account', { name: 'Gold Test', email: 'goldtrade@test.local', phone: '03000000037', pin: '2222' }, ownerToken);
+    ok('Gold test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'goldtrade@test.local', amount: 100, wallet: 'atm', note: 'gold test' }, ownerToken);
+    ok('Gold member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'goldtrade@test.local', pin: '2222' });
+    ok('Gold member login works', r.status === 200 && !!r.data.token);
+    const goldToken = r.data.token;
+    const goldGame = async () => Number((await pool.query("SELECT game_xp FROM accounts WHERE email='goldtrade@test.local'")).rows[0].game_xp);
+    r = await call('POST', '/api/move-to-game', { amount: 100, pin: '2222' }, goldToken);
+    ok('Gold member moves 100 XP to Game balance', r.status === 200 && r.data.gameAfter === 100 && r.data.atmAfter === 0);
+    // LONG win: entry 3800, +10% to 4180 -> P/L +13.33 USDT = +10 XP.
+    let goldBefore = await goldGame();
+    r = await call('POST', '/api/positions/open', { market: 'gold', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, goldToken);
+    ok('Gold LONG 10x opened: margin 10 XP = 13.33 USDT @ $3800/oz', r.status === 200 && r.data.market === 'gold' && r.data.marginUsdt === 13.33 && r.data.entryPriceUsdt === 3800 && r.data.status === 'open');
+    const goldLongId = r.data.positionId;
+    ok('Gold margin staked from Game balance', (await goldGame()) === goldBefore - 10);
+    r = await call('GET', '/api/positions', null, goldToken);
+    const goldOpen = r.data.open.find((p) => p.id === goldLongId);
+    ok('open Gold position carries market gold + live USDT price', !!goldOpen && goldOpen.market === 'gold' && goldOpen.currentPriceUsdt === 3800 && goldOpen.liquidationPriceUsdt === 3420);
+    await setGoldPrice(4180);
+    r = await call('GET', '/api/positions', null, goldToken);
+    const goldLive = r.data.open.find((p) => p.id === goldLongId);
+    ok('Gold LONG +10%: P/L +13.33 USDT / +10 XP / +100%', !!goldLive && goldLive.pnlUsdt === 13.33 && goldLive.pnlXp === 10 && goldLive.pnlPct === 100);
+    r = await call('POST', '/api/positions/close', { positionId: goldLongId }, goldToken);
+    ok('Gold LONG close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
+    ok('Game balance after Gold LONG win', (await goldGame()) === goldBefore + 10);
+    // SHORT win: entry 3800, -10% to 3420 -> P/L +13.33 USDT = +10 XP.
+    goldBefore = await goldGame();
+    await setGoldPrice(3800);
+    r = await call('POST', '/api/positions/open', { market: 'gold', direction: 'short', marginXp: 10, leverage: 10, marginMode: 'isolated' }, goldToken);
+    ok('Gold SHORT 10x opened at $3800/oz', r.status === 200 && r.data.market === 'gold');
+    const goldShortId = r.data.positionId;
+    await setGoldPrice(3420);
+    r = await call('GET', '/api/positions', null, goldToken);
+    const goldShortLive = r.data.open.find((p) => p.id === goldShortId);
+    ok('Gold SHORT -10%: P/L +13.33 USDT / +10 XP', !!goldShortLive && goldShortLive.pnlUsdt === 13.33 && goldShortLive.pnlXp === 10);
+    r = await call('POST', '/api/positions/close', { positionId: goldShortId }, goldToken);
+    ok('Gold SHORT close credits margin + P/L (10 + 10)', r.status === 200 && r.data.pnlXp === 10 && r.data.creditXp === 20);
+    // TP hit (Gold LONG): entry 3800, TP 4180, price 4180 -> 'tp'.
+    await setGoldPrice(3800);
+    goldBefore = await goldGame();
+    r = await call('POST', '/api/positions/open', { market: 'gold', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated', tp: 4180, sl: 3420 }, goldToken);
+    ok('Gold LONG with TP 4180 / SL 3420 opened', r.status === 200);
+    const goldTpId = r.data.positionId;
+    await setGoldPrice(4180);
+    r = await call('GET', '/api/positions', null, goldToken);
+    const goldTpClosed = r.data.closed.find((p) => p.id === goldTpId);
+    ok('Gold TP hit closes with reason tp (+10 XP)', !!goldTpClosed && goldTpClosed.closeReason === 'tp' && goldTpClosed.pnlXp === 10);
+    // Isolated liquidation (Gold LONG 10x): price to 3420, margin lost.
+    await setGoldPrice(3800);
+    goldBefore = await goldGame();
+    const rootBeforeGoldLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/positions/open', { market: 'gold', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, goldToken);
+    ok('Gold LONG opened for isolated liquidation', r.status === 200);
+    const goldLiqId = r.data.positionId;
+    await setGoldPrice(3420);
+    r = await call('GET', '/api/positions', null, goldToken);
+    const goldLiqClosed = r.data.closed.find((p) => p.id === goldLiqId);
+    ok('Gold isolated liquidation: reason liquidation, P/L -10 XP', !!goldLiqClosed && goldLiqClosed.closeReason === 'liquidation' && goldLiqClosed.pnlXp === -10);
+    ok('Game balance after Gold isolated liquidation (margin gone)', (await goldGame()) === goldBefore - 10);
+    const rootAfterGoldLiq = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('liquidated Gold margin goes to the house (+10 XP)', rootAfterGoldLiq === rootBeforeGoldLiq + 10);
+    // Cross liquidation (Gold): fresh member, 30 XP in the Game balance,
+    // LONG 10x cross, margin 10. Liq 2659.71 (margin 13.33 + Game 20 x
+    // 1.3333 = 40 USDT).
+    r = await call('POST', '/api/owner/create-account', { name: 'Gold Cross', email: 'goldcross@test.local', phone: '03000000038', pin: '2222' }, ownerToken);
+    ok('Gold cross test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'goldcross@test.local', amount: 30, wallet: 'atm', note: 'gold cross test' }, ownerToken);
+    ok('Gold cross member funded with 30 ATM', r.status === 200 && r.data.balanceAfter === 30);
+    r = await call('POST', '/api/login', { email: 'goldcross@test.local', pin: '2222' });
+    ok('Gold cross member login works', r.status === 200 && !!r.data.token);
+    const goldCrossToken = r.data.token;
+    r = await call('POST', '/api/move-to-game', { amount: 30, pin: '2222' }, goldCrossToken);
+    ok('Gold cross member moves 30 XP to Game balance', r.status === 200 && r.data.gameAfter === 30 && r.data.atmAfter === 0);
+    await setGoldPrice(3800);
+    r = await call('POST', '/api/positions/open', { market: 'gold', direction: 'long', marginXp: 10, leverage: 10, marginMode: 'cross' }, goldCrossToken);
+    ok('Gold LONG 10x Cross opened', r.status === 200);
+    const goldCrossId = r.data.positionId;
+    r = await call('GET', '/api/positions', null, goldCrossToken);
+    const goldCrossLive = r.data.open.find((p) => p.id === goldCrossId);
+    ok('Gold cross liquidation price is 2659.71', !!goldCrossLive && goldCrossLive.liquidationPriceUsdt === 2659.71);
+    await setGoldPrice(2600);
+    r = await call('GET', '/api/positions', null, goldCrossToken);
+    const goldCrossClosed = r.data.closed.find((p) => p.id === goldCrossId);
+    ok('Gold cross liquidation: reason liquidation, P/L -30 XP', !!goldCrossClosed && goldCrossClosed.closeReason === 'liquidation' && goldCrossClosed.pnlXp === -30);
+    const goldCrossGame = await pool.query("SELECT game_xp FROM accounts WHERE email='goldcross@test.local'");
+    ok('Gold cross liquidation wipes the Game balance to 0', Number(goldCrossGame.rows[0].game_xp) === 0);
+    // Supply invariant holds after a Gold trade win + loss.
+    ok('supply stays EXACTLY 10,000 after the Gold sequence', (await totalSupply()) === 10000);
+
+    // 38. The games actually DISPLAY under the account (owner order
+    // 2026-12-06 — third complaint): the account dashboard embeds live
+    // displays — the Trade chart (same renderer as the terminal), the
+    // spinning Lucky Wheel (same scripted demo as the front page), the
+    // Code Breaker demo round — each with its button opening the real
+    // game view. Not just buttons.
+    ok('account dashboard embeds the three live game displays', home19.includes('id="dashGames"') && home19.includes('id="dashTradeChart"') && home19.includes('id="dashWheelPreview"') && home19.includes('id="dashWheelDisc"') && home19.includes('id="dashCbPreview"'));
+    ok('the game displays sit inside the account view', home19.indexOf('id="view-account"') < home19.indexOf('id="dashGames"') && home19.indexOf('id="dashGames"') < home19.indexOf('id="view-trading"'));
+    ok('the dashboard trade chart reuses the terminal chart renderer', appJs19.includes('function drawDashTradeChart()') && appJs19.includes('drawTerminalChart(cv)'));
+    ok('the dashboard trade chart redraws when the account view opens', appJs19.includes("if (view === 'account') { loadMe(); drawDashTradeChart(); }"));
+    ok('the wheel demo renderer is shared (front page + dashboard)', appJs19.includes("document.querySelectorAll('.wheel-preview .wheel-disc')") && appJs19.includes("[$('wheelPreviewResult'), $('dashWheelResult')]"));
+    ok('the code breaker demo renderer is shared (front page + dashboard)', appJs19.includes("[$('cbPreview'), $('dashCbPreview')]"));
+    ok('each dashboard display opens its real game view', home19.includes('id="dashTradeBtn"') && home19.includes('id="dashWheelBtn"') && home19.includes('id="dashCbBtn"'));
+
+    // 39. Root account display (owner order 2026-12-06): the root
+    // account (referral code EXP-6CV2E3) stands out in the Owner Panel
+    // only — a gold ROOT badge + a highlighted row in the accounts
+    // list, and the ROOT badge in the account detail header. It is
+    // identified by its referral code, never by name. Members must
+    // never be able to identify it.
+    ok('owner accounts list marks the root row (badge + highlight)', appJs19.includes("a.referral_code === 'EXP-6CV2E3'") && appJs19.includes('class="root-row"') && appJs19.includes('>ROOT</span>'));
+    ok('owner account detail header shows the ROOT badge', appJs19.includes("classList.toggle('root-detail', isRoot)") && appJs19.includes('badge gold">ROOT</span>'));
+    const css19 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('root badge styles exist (gold row + detail highlight)', css19.includes('tr.root-row td') && css19.includes('.root-detail'));
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const rootRow = (r.data.accounts || []).find((a) => a.referral_code === 'EXP-6CV2E3');
+    ok('owner overview carries the root row the badge keys on', r.status === 200 && !!rootRow && rootRow.name === 'ABC');
+    r = await call('GET', '/api/owner/account-by-code/EXP-6CV2E3', null, ownerToken);
+    ok('owner can open the root account by its code (detail view)', r.status === 200 && r.data.account.referral_code === 'EXP-6CV2E3');
+    // Invisibility: no member-facing surface marks the root.
+    r = await call('GET', '/api/leaderboard');
+    ok('public leaderboard has no ROOT marking', r.status === 200 && !/ROOT/.test(JSON.stringify(r.data)));
+    r = await call('GET', '/api/me', null, goldToken);
+    ok('member /me has no ROOT marking', r.status === 200 && !/ROOT/.test(JSON.stringify(r.data)));
+    r = await call('GET', '/api/ledger', null, goldToken);
+    ok('member ledger has no ROOT marking', r.status === 200 && !/ROOT/.test(JSON.stringify(r.data)));
+    ok('served home HTML has no ROOT marking', !/ROOT/.test(home19));
+
+    // 40. Game balance — transfer first, minimum 10 XP (owner order
+    // 2026-12-06). Games and trades draw from the Game balance ONLY;
+    // winnings and trade proceeds return there; the member can move
+    // Game balance back to ATM anytime (no minimum).
+    r = await call('POST', '/api/owner/create-account', { name: 'Game Test', email: 'game@test.local', phone: '03000000039', pin: '2222' }, ownerToken);
+    ok('game test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'game@test.local', amount: 100, wallet: 'atm', note: 'game test' }, ownerToken);
+    ok('game member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'game@test.local', pin: '2222' });
+    ok('game member login works', r.status === 200 && !!r.data.token);
+    const gameToken = r.data.token;
+    const gameBal = async () => {
+      const g = await pool.query("SELECT atm_xp, cash_xp, game_xp FROM accounts WHERE email='game@test.local'");
+      return { atm: Number(g.rows[0].atm_xp), cash: Number(g.rows[0].cash_xp), game: Number(g.rows[0].game_xp) };
+    };
+    // Transfer below 10 fails; 10+ succeeds.
+    r = await call('POST', '/api/move-to-game', { amount: 9, pin: '2222' }, gameToken);
+    ok('transfer below 10 XP fails', r.status === 400 && r.data.error === 'min_10_xp');
+    r = await call('POST', '/api/move-to-game', { amount: 10, pin: '2222' }, gameToken);
+    ok('transfer of exactly 10 XP succeeds', r.status === 200 && r.data.gameAfter === 10 && r.data.atmAfter === 90);
+    ok('supply stays 10,000 after the Game transfer', (await totalSupply()) === 10000);
+    // A game/trade with a Game balance below the stake fails with the
+    // clear "transfer first" message.
+    r = await call('POST', '/api/wheel', { pick: 1, bet: 20 }, gameToken);
+    ok('wheel bet above the Game balance refused (transfer first)', r.status === 400 && r.data.error === 'insufficient_game');
+    r = await call('POST', '/api/codebreaker/start', { stake: 20 }, gameToken);
+    ok('code breaker stake above the Game balance refused', r.status === 400 && r.data.error === 'insufficient_game');
+    await setXpPrice(360);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 20, leverage: 10, marginMode: 'isolated' }, gameToken);
+    ok('trade margin above the Game balance refused', r.status === 400 && r.data.error === 'insufficient_game');
+    // A game draws from Game, not ATM (ATM + Cash unchanged).
+    const balBeforeWheel = await gameBal();
+    r = await call('POST', '/api/wheel', { pick: 1, bet: 10 }, gameToken);
+    ok('wheel spin draws from Game balance', r.status === 200 && typeof r.data.gameAfter === 'number');
+    const balAfterWheel = await gameBal();
+    ok('wheel bet did not touch ATM or Cash', balAfterWheel.atm === balBeforeWheel.atm && balAfterWheel.cash === balBeforeWheel.cash);
+    // Top up so the next games are funded whatever the spin did.
+    r = await call('POST', '/api/move-to-game', { amount: 50, pin: '2222' }, gameToken);
+    ok('game member tops up 50 XP to Game balance', r.status === 200 && r.data.atmAfter === balAfterWheel.atm - 50);
+    // Winnings return to the Game balance.
+    r = await call('POST', '/api/codebreaker/start', { stake: 10 }, gameToken);
+    ok('code breaker started from Game balance', r.status === 200 && !!r.data.gameId);
+    const gameCbId = r.data.gameId;
+    await pool.query("UPDATE code_breaker_games SET secret = '2468' WHERE id = $1", [gameCbId]);
+    const balBeforeCbWin = await gameBal();
+    r = await call('POST', '/api/codebreaker/guess', { gameId: gameCbId, guess: '2468' }, gameToken);
+    ok('code breaker win pays 5x back to Game balance', r.status === 200 && r.data.status === 'won' && r.data.payout === 50 && r.data.gameAfter === balBeforeCbWin.game + 50);
+    const balAfterCbWin = await gameBal();
+    ok('code breaker win did not touch ATM', balAfterCbWin.atm === balBeforeCbWin.atm);
+    // Trade proceeds return to the Game balance.
+    await setXpPrice(360);
+    const balBeforeTrade = await gameBal();
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, gameToken);
+    ok('trade opened from Game balance', r.status === 200 && !!r.data.positionId);
+    const gameTradeId = r.data.positionId;
+    const balAfterOpen = await gameBal();
+    ok('trade margin debited from Game balance only', balAfterOpen.game === balBeforeTrade.game - 10 && balAfterOpen.atm === balBeforeTrade.atm);
+    await setXpPrice(396);
+    r = await call('POST', '/api/positions/close', { positionId: gameTradeId }, gameToken);
+    ok('trade close credits margin + P/L to Game balance', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09 && (await gameBal()).game === balBeforeTrade.game + 9.09);
+    // Return transfer works (no minimum).
+    const balBeforeBack = await gameBal();
+    r = await call('POST', '/api/move-from-game', { amount: 5, pin: '2222' }, gameToken);
+    ok('return transfer of 5 XP works (no minimum)', r.status === 200 && r.data.gameAfter === balBeforeBack.game - 5 && r.data.atmAfter === balBeforeBack.atm + 5);
+    // Client: the game views show the Game balance + transfer form.
+    ok('game views show the Game balance + transfer form', home19.includes('gb-balance') && home19.includes('gb-to-amt') && home19.includes('gb-to-btn') && home19.includes('gb-back-btn') && home19.includes('id="tGame"'));
+    ok('account dashboard shows the Game balance row', appJs19.includes('Game balance</span><b>'));
+    ok('supply stays EXACTLY 10,000 after the full Game sequence', (await totalSupply()) === 10000);
+
+    // 41. Owner can delete any member's account (owner order 2026-12-06).
+    // Open positions close at the current price and the full ATM + Cash
+    // + Game balance returns to the house — the 10,000 supply never
+    // moves. The root can NEVER be deleted. Sessions are invalidated;
+    // referred accounts stay intact; the freed email can register again.
+    r = await call('POST', '/api/owner/create-account', { name: 'Delete Test', email: 'del@test.local', phone: '03000000040', pin: '2222' }, ownerToken);
+    ok('delete test account created', r.status === 200 && !!r.data.accountId);
+    const delId = r.data.accountId;
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'del@test.local', amount: 100, wallet: 'atm', note: 'delete test' }, ownerToken);
+    ok('delete member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'del@test.local', pin: '2222' });
+    ok('delete member login works', r.status === 200 && !!r.data.token);
+    const delToken = r.data.token;
+    // Fund the Game balance + open a position, so the delete must settle it.
+    r = await call('POST', '/api/move-to-game', { amount: 50, pin: '2222' }, delToken);
+    ok('delete member moves 50 XP to Game balance', r.status === 200 && r.data.gameAfter === 50);
+    await setXpPrice(360);
+    r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, delToken);
+    ok('delete member opens a position (margin 10 from Game)', r.status === 200 && !!r.data.positionId);
+    ok('supply stays 10,000 with the delete member holding XP + a position', (await totalSupply()) === 10000);
+    // Guards: member token and no session cannot delete.
+    r = await call('POST', '/api/owner/delete-account', { accountId: delId }, delToken);
+    ok('member token cannot delete (403)', r.status === 403 && r.data.error === 'owner_forbidden');
+    r = await call('POST', '/api/owner/delete-account', { accountId: delId });
+    ok('delete without a session is refused (401)', r.status === 401);
+    r = await call('POST', '/api/owner/delete-account', { accountId: 999999 }, ownerToken);
+    ok('delete of an unknown account is 404', r.status === 404 && r.data.error === 'account_not_found');
+    // The root can never be deleted.
+    const rootIdRow = await pool.query("SELECT id FROM accounts WHERE referral_code = 'EXP-6CV2E3'");
+    r = await call('POST', '/api/owner/delete-account', { accountId: rootIdRow.rows[0].id }, ownerToken);
+    ok('root account can never be deleted', r.status === 400 && r.data.error === 'root_delete_forbidden');
+    // Move the price so the open position has a P/L to settle, then delete.
+    await setXpPrice(396);
+    const rootAtmBeforeDel = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/owner/delete-account', { accountId: delId }, ownerToken);
+    ok('owner deletes the member account', r.status === 200 && r.data.name === 'Delete Test' && r.data.email === 'del@test.local' && r.data.positionsClosed === 1);
+    // Member wealth: ATM 50 + Cash 0 + Game (50 - 10 margin + 19.09 close = 59.09) = 109.09.
+    // The house pays the +9.09 win and receives the 109.09 back — net +100.
+    const rootAtmAfterDel = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('delete returns the full balances to the house (net +100)', r.data.totalReturned === 109.09 && Math.round((rootAtmAfterDel - rootAtmBeforeDel) * 100) / 100 === 100);
+    ok('supply stays EXACTLY 10,000 after the delete', (await totalSupply()) === 10000);
+    const delGone = await pool.query("SELECT id FROM accounts WHERE email = 'del@test.local'");
+    ok('deleted account no longer exists', delGone.rows.length === 0);
+    const delSess = await pool.query('SELECT COUNT(*) AS n FROM sessions WHERE account_id = $1', [delId]);
+    ok('deleted account sessions are invalidated', Number(delSess.rows[0].n) === 0);
+    r = await call('GET', '/api/me', null, delToken);
+    ok('deleted account token is dead (login fails)', r.status === 401);
+    const delAudit = await pool.query("SELECT detail FROM owner_actions WHERE action = 'delete_account' ORDER BY id DESC LIMIT 1");
+    ok('delete is audit-logged with name/email/referral + balances', delAudit.rows.length === 1 && JSON.stringify(delAudit.rows[0].detail).includes('del@test.local') && JSON.stringify(delAudit.rows[0].detail).includes('109.09'));
+    // The freed email can register again.
+    r = await call('POST', '/api/register', { name: 'Delete Test 2', email: 'del@test.local', phone: '03000000041', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('freed email can register again', r.status === 200 && !!r.data.accountId);
+    // Referred accounts stay intact when their referrer is deleted.
+    r = await call('POST', '/api/owner/create-account', { name: 'Referrer Gone', email: 'refgone@test.local', phone: '03000000042', pin: '2222' }, ownerToken);
+    ok('referrer account created', r.status === 200 && !!r.data.accountId);
+    const refGoneId = r.data.accountId;
+    const refGoneCode = (await pool.query("SELECT referral_code FROM accounts WHERE email='refgone@test.local'")).rows[0].referral_code;
+    r = await call('POST', '/api/register', { name: 'Referred Stays', email: 'refstays@test.local', phone: '03000000043', pin: '2222', referralCode: refGoneCode, channel: 'sms' });
+    ok('referred account registered under the referrer', r.status === 200 && !!r.data.accountId);
+    const refStaysCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='refstays@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'refstays@test.local', code: refStaysCode });
+    ok('referred account verified', r.status === 200 && r.data.verified === true);
+    r = await call('POST', '/api/owner/delete-account', { accountId: refGoneId }, ownerToken);
+    ok('referrer deleted', r.status === 200);
+    const refStays = await pool.query("SELECT referred_by_id FROM accounts WHERE email='refstays@test.local'");
+    ok('referred account stays intact (referral link cleared, no bonus re-issued)', refStays.rows.length === 1 && refStays.rows[0].referred_by_id === null);
+    // Client: the Delete button is on every member row (never on root).
+    ok('owner accounts list has a Delete button per member row', appJs19.includes('data-delete-account') && appJs19.includes('Confirm delete?'));
+    ok('owner panel has the duplicate-email flag box', home19.includes('id="ownerDupEmails"'));
+
+    // 42. One email = one account (owner order 2026-12-06). Emails are
+    // normalized (trim + lowercase) at registration, owner
+    // create-account and login; a second account on the same email in
+    // any casing is refused with "email already in use".
+    r = await call('POST', '/api/register', { name: 'Case Test', email: 'CaseTest@Example.com', phone: '03000000044', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('mixed-case email registers (stored normalized)', r.status === 200 && !!r.data.accountId);
+    const caseCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='casetest@example.com')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'CASETEST@EXAMPLE.COM', code: caseCode });
+    ok('verify works with any email casing', r.status === 200 && r.data.verified === true);
+    r = await call('POST', '/api/register', { name: 'Case Test 2', email: 'casetest@example.com', phone: '03000000045', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('same email in lower case refused (email already in use)', r.status === 400 && r.data.error === 'email_exists');
+    r = await call('POST', '/api/register', { name: 'Case Test 3', email: '  CaseTest@Example.com  ', phone: '03000000046', pin: '2222', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('same email with spaces refused (email already in use)', r.status === 400 && r.data.error === 'email_exists');
+    r = await call('POST', '/api/owner/create-account', { name: 'Case Owner', email: 'CASETEST@example.com', phone: '03000000047', pin: '2222' }, ownerToken);
+    ok('owner create-account with a duplicate normalized email refused', r.status === 400 && r.data.error === 'email_exists');
+    r = await call('POST', '/api/login', { email: 'CASETEST@EXAMPLE.COM', pin: '2222' });
+    ok('login works with any email casing', r.status === 200 && !!r.data.token);
+    // The owner panel flags existing case-insensitive duplicates.
+    ok('owner panel flags duplicate emails (case-insensitive groups)', appJs19.includes('ownerDupEmails') && appJs19.includes('dupGroups') && appJs19.includes('Duplicate emails'));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

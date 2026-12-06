@@ -74,14 +74,20 @@
         referral_required: 'A referral code is required to register.',
         referral_invalid: 'That referral code is not valid.',
         email_exists: 'An account with this email already exists.',
+        account_exists: 'An account with this referral code already exists.',
+        root_delete_forbidden: 'The root account can never be deleted.',
+        account_id_invalid: 'Pick an account first.',
         code_wrong: 'Wrong code. Try again.',
         code_expired: 'No valid code — send a new code.',
         min_30_xp: 'Minimum is 30 XP.',
         min_10_xp: 'Minimum is 10 XP.',
         min_1_xp: 'Minimum is 1 XP.',
         min_bet_2: 'Minimum bet is 2 XP.',
+        min_bet_10: 'Minimum bet is 10 XP.',
         min_01_gram: 'Minimum is 0.1 gram.',
         insufficient_atm: 'Not enough XP in ATM.',
+        insufficient_game: 'First transfer tokens to your game balance — minimum 10 XP.',
+        insufficient_game_balance: 'Not enough XP in your Game balance.',
         insufficient_cash: 'Not enough XP in Cash.',
         insufficient_xp: 'Not enough XP in total.',
         insufficient_for_fee: 'Not enough XP — the one-time 15 XP fee also applies.',
@@ -97,12 +103,13 @@
         insufficient_balance: 'Not enough XP in that account.',
         account_not_found: 'No account with that email.',
         account_not_active: 'That account is not active.',
-        market_invalid: 'Pick XP or BTC.',
+        market_invalid: 'Pick XP, BTC or Gold.',
         direction_invalid: 'Pick LONG or SHORT.',
         leverage_invalid: 'Pick a valid leverage (1x, 5x, 10x, 20x or 50x).',
         margin_mode_invalid: 'Pick Isolated or Cross.',
         tp_sl_invalid: 'Take-Profit / Stop-Loss must be on the correct side of the entry price.',
         min_margin_2: 'Minimum margin is 2 XP.',
+        min_margin_10: 'Minimum margin is 10 XP.',
         otp_wrong: 'Wrong code.',
         otp_expired: 'That code has expired.',
         already_decided: 'This request was already decided.',
@@ -156,7 +163,7 @@
     const el = $('view-' + view);
     if (el) el.classList.add('active');
     document.querySelectorAll('#navTabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
-    if (view === 'account') loadMe();
+    if (view === 'account') { loadMe(); drawDashTradeChart(); }
     if (view === 'wallet') loadMe();
     if (view === 'trading') loadTerminal();
     else stopPosPoll();
@@ -628,6 +635,8 @@
     drawHeroChart();
     updateMarketNote();
     renderMarketTable(); // live markets table (BTC/Gold rows)
+    // Keep the account dashboard trade chart live while it is visible.
+    if ($('view-account').classList.contains('active')) drawDashTradeChart();
   }
   // One-line note under the hero scene: stale data or the gold line
   // fallback, so the visitor always knows what they are looking at.
@@ -738,12 +747,13 @@
   ];
   let cbPreviewStep = 0, cbPreviewTimer = null;
   function renderCbPreview() {
-    const el = $('cbPreview');
-    if (!el) return;
+    // One shared renderer for both demo lists (front page + account
+    // dashboard) — same scripted round, same step, no second copy.
     const rows = CB_PREVIEW_ROWS.slice(0, cbPreviewStep + 1);
-    el.innerHTML = rows.map((r) => '<li><span class="cb-digits">' + r.guess.split('').join(' ') + '</span><b>' +
+    const html = rows.map((r) => '<li><span class="cb-digits">' + r.guess.split('').join(' ') + '</span><b>' +
       (r.solved ? 'SOLVED — demo win 5x' : r.exact + ' exact • ' + r.partial + ' partial') + '</b></li>').join('') +
       '<li class="muted"><span>Demo secret 4729 — scripted preview, no XP involved.</span></li>';
+    [$('cbPreview'), $('dashCbPreview')].forEach((el) => { if (el) el.innerHTML = html; });
   }
   function startCbPreview() {
     if (cbPreviewTimer || !$('cbPreview')) return;
@@ -762,33 +772,40 @@
   const WHEEL_PREVIEW_SEQ = [7, 3, 9, 1, 5, 0, 8, 4, 2, 6];
   let wheelPreviewIdx = 0, wheelPreviewAngle = 0, wheelPreviewTimer = null;
   function renderWheelPreview() {
-    const disc = $('wheelPreviewDisc');
-    const res = $('wheelPreviewResult');
-    if (!disc) return;
+    // One shared renderer for every demo wheel on the page (front page +
+    // account dashboard) — same sequence, same angle, no second copy.
+    const discs = document.querySelectorAll('.wheel-preview .wheel-disc');
+    if (!discs.length) return;
     const n = WHEEL_PREVIEW_SEQ[wheelPreviewIdx];
     // Rotate forward so number n (base angle n*36) lands at the top.
     const target = -n * 36;
     let delta = ((target - wheelPreviewAngle) % 360 + 360) % 360;
     if (delta === 0) delta = 360; // always visibly spin
     wheelPreviewAngle += delta;
-    disc.style.transform = 'rotate(' + wheelPreviewAngle + 'deg)';
-    disc.querySelectorAll('.wp-num').forEach((el) => el.classList.toggle('landed', Number(el.dataset.n) === n));
-    if (res) res.textContent = 'Pin landed on ' + n + ' — demo only, no XP involved.';
+    discs.forEach((disc) => {
+      disc.style.transform = 'rotate(' + wheelPreviewAngle + 'deg)';
+      disc.querySelectorAll('.wp-num').forEach((el) => el.classList.toggle('landed', Number(el.dataset.n) === n));
+    });
+    [$('wheelPreviewResult'), $('dashWheelResult')].forEach((res) => {
+      if (res) res.textContent = 'Pin landed on ' + n + ' — demo only, no XP involved.';
+    });
   }
   function startWheelPreview() {
-    const disc = $('wheelPreviewDisc');
-    if (!disc || wheelPreviewTimer) return;
-    // Build the 10 number cells once, placed around the disc.
-    if (!disc.children.length) {
-      for (let i = 0; i <= 9; i++) {
-        const s = document.createElement('span');
-        s.className = 'wp-num';
-        s.dataset.n = i;
-        s.textContent = i;
-        s.style.transform = 'rotate(' + (i * 36) + 'deg) translateY(-78px) rotate(' + (-i * 36) + 'deg)';
-        disc.appendChild(s);
+    const discs = document.querySelectorAll('.wheel-preview .wheel-disc');
+    if (!discs.length || wheelPreviewTimer) return;
+    // Build the 10 number cells once per disc, placed around the disc.
+    discs.forEach((disc) => {
+      if (!disc.children.length) {
+        for (let i = 0; i <= 9; i++) {
+          const s = document.createElement('span');
+          s.className = 'wp-num';
+          s.dataset.n = i;
+          s.textContent = i;
+          s.style.transform = 'rotate(' + (i * 36) + 'deg) translateY(-78px) rotate(' + (-i * 36) + 'deg)';
+          disc.appendChild(s);
+        }
       }
-    }
+    });
     if (reducedMotion()) { wheelPreviewIdx = 0; renderWheelPreview(); return; }
     wheelPreviewIdx = 0;
     renderWheelPreview();
@@ -988,7 +1005,10 @@
       localStorage.setItem('xp_token', d.token);
       setLoggedIn(d.account);
       msg('Welcome, ' + d.account.name + '.');
-      loadMe();
+      // Land on the account dashboard right after login, so the games
+      // (Trade / Wheel / Code Breaker) are visible immediately — the
+      // user never stays stuck on the home view wondering where they are.
+      show('account');
     } catch (e) { msg(errText(e), false); }
   });
 
@@ -1028,7 +1048,8 @@
       $('wAtm').textContent = fmt(d.account.atmXp) + ' XP';
       $('wCash').textContent = fmt(d.account.cashXp) + ' XP';
       $('wRemaining').textContent = (d.remainingUsdt !== null && d.remainingUsdt !== undefined) ? fmt(d.remainingUsdt) + ' USDT' : '—';
-      $('tAtm').textContent = fmt(d.account.atmXp) + ' XP';
+      $('tGame').textContent = fmt(d.account.gameXp) + ' XP';
+      updateGameBalances(d.account.gameXp);
       $('myRefCode').textContent = d.account.referralCode;
       $('refCount').textContent = d.verifiedReferrals + ' verified';
       $('refMilestone').textContent = d.milestoneProgress;
@@ -1058,6 +1079,7 @@
         '<div class="kv"><span>Status</span><b>' + esc(d.account.status) + '</b></div>' +
         '<div class="kv"><span>Verified</span><b>' + (d.account.verified ? 'Yes' : 'No') + '</b></div>' +
         '<div class="kv"><span>ATM → Cash fee</span><b>' + (d.account.feeUnlocked ? 'Unlocked' : 'Not paid yet') + '</b></div>' +
+        '<div class="kv"><span>Game balance</span><b>' + fmt(d.account.gameXp) + ' XP</b></div>' +
         (d.account.goldGrams > 0 ? '<div class="kv"><span>Gold held (old)</span><b>' + fmt(d.account.goldGrams) + ' g — converts to XP once a gold price is saved</b></div>' : '');
       // Verification lives under Withdraw: show the Verify card there
       // when the account is unverified (verification is needed before
@@ -1183,6 +1205,34 @@
       loadMe();
     } catch (e) { msg(errText(e), false); }
   });
+  // ---------- Game balance transfers (one shared handler for the
+  // transfer card in the Trade, Wheel and Code Breaker views) ----------
+  // The Game balance is where games and trades draw from. Transfer
+  // ATM -> Game first (minimum 10 XP, no maximum); winnings and trade
+  // proceeds return here. Move back to ATM anytime, no minimum.
+  function updateGameBalances(gameXp) {
+    const txt = gameXp === null || gameXp === undefined ? '—' : fmt(gameXp) + ' XP';
+    document.querySelectorAll('.gb-balance').forEach((el) => { el.textContent = txt; });
+  }
+  document.querySelectorAll('.gb-to-btn').forEach((btn) => btn.addEventListener('click', async () => {
+    const card = btn.closest('.game-balance-card');
+    const amount = card.querySelector('.gb-to-amt').value;
+    try {
+      const d = await api('/api/move-to-game', { method: 'POST', body: { amount, pin: card.querySelector('.gb-pin').value } });
+      msg('Moved ' + fmt(amount) + ' XP to your Game balance — now ' + fmt(d.gameAfter) + ' XP.');
+      updateGameBalances(d.gameAfter);
+      loadMe();
+    } catch (e) { msg(errText(e), false); }
+  }));
+  document.querySelectorAll('.gb-back-btn').forEach((btn) => btn.addEventListener('click', async () => {
+    const card = btn.closest('.game-balance-card');
+    try {
+      const d = await api('/api/move-from-game', { method: 'POST', body: { amount: card.querySelector('.gb-back-amt').value, pin: card.querySelector('.gb-pin').value } });
+      msg('Moved back to ATM. Game balance is now ' + fmt(d.gameAfter) + ' XP.');
+      updateGameBalances(d.gameAfter);
+      loadMe();
+    } catch (e) { msg(errText(e), false); }
+  }));
   // ---------- receiver confirm: paste a code/email, see the name first ----------
   let sendResolveTimer = null;
   let sendResolved = false;
@@ -1265,15 +1315,42 @@
   state.heroCandles = null;
   state.xpCandles = null;
   state.btcCandles = null;
+  state.goldCandles = null;
+  state.goldMode = null; // 'candles' | 'line' (gold line fallback)
   let posPoll = null;
   function stopPosPoll() { if (posPoll) { clearInterval(posPoll); posPoll = null; } }
 
   // Chart label: XP market keeps "1 XP = 1.3333 USDT"; BTC market shows
-  // "1 BTC = $X" (live BTC price in USDT), one line, nowrap.
+  // "1 BTC = $X" and Gold shows "1 oz Gold = $X" (live prices in USDT),
+  // one line, nowrap.
   function updateTradePrices() {
     const xp = state.xp;
     if (!xp) return;
-    if (state.tradeMarket === 'btc') {
+    if (state.tradeMarket === 'gold') {
+      const g = xp.goldUsd;
+      $('tPriceLabel').textContent = '1 oz Gold price';
+      $('tUsdLabel').textContent = '1 oz Gold (USDT)';
+      $('tXpPrice').textContent = g ? '1 oz Gold = $' + fmt(g) : '—';
+      $('tXpUsd').textContent = g ? '$' + fmt(g) + ' USDT' : '—';
+      // 24h High / Low + change from the live PAXG klines (last ~24h);
+      // the gold line fallback (sampled prices) works the same way.
+      const d = state.market && state.market.PAXGUSDT;
+      const closes = d && d.mode === 'candles' && d.candles
+        ? d.candles.slice(-96).map((c) => c.c)
+        : d && d.mode === 'line' && d.prices ? d.prices.slice(-96).map((p) => p.p) : [];
+      if (closes.length >= 2) {
+        $('tXp24hHL').textContent = '$' + fmt(Math.max.apply(null, closes)) + ' / $' + fmt(Math.min.apply(null, closes)) + ' USDT';
+        const chg = ((closes[closes.length - 1] - closes[0]) / closes[0]) * 100;
+        const t24 = $('tXp24h');
+        t24.textContent = (chg >= 0 ? '+' : '') + fmt(chg) + '%';
+        t24.className = chg >= 0 ? 'g' : 'r';
+        $('tXp24hSince').textContent = 'Last 24 hours (Binance PAXG/USDT).';
+      } else {
+        $('tXp24hHL').textContent = '—';
+        $('tXp24h').textContent = '—';
+        $('tXp24hSince').textContent = 'Gold candles are loading.';
+      }
+    } else if (state.tradeMarket === 'btc') {
       const b = xp.btcUsd;
       $('tPriceLabel').textContent = '1 BTC price';
       $('tUsdLabel').textContent = '1 BTC (USDT)';
@@ -1302,7 +1379,7 @@
       $('tXpPrice').textContent = formatXpPriceLanding(xp);
       $('tXpUsd').textContent = xp.xpUsdt ? fmtUsdt4(xp.xpUsdt) + ' USDT' : '—';
     }
-    if (state.me) $('tAtm').textContent = fmt(state.me.account.atmXp) + ' XP';
+    if (state.me) $('tGame').textContent = fmt(state.me.account.gameXp) + ' XP';
     updatePosPreview();
   }
   function updatePosPreview() {
@@ -1312,7 +1389,9 @@
     const notional = margin * xp.xpUsdt * state.tradeLev;
     const btcSize = state.tradeMarket === 'btc' && xp.btcUsd
       ? ' ≈ ' + (notional / xp.btcUsd).toFixed(6) + ' BTC' : '';
-    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' USDT (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmtUsdt4(xp.xpUsdt) + ' USDT)' + btcSize;
+    const goldSize = state.tradeMarket === 'gold' && xp.goldUsd
+      ? ' ≈ ' + (notional / xp.goldUsd).toFixed(4) + ' oz' : '';
+    $('posPreview').textContent = 'Notional: ' + fmt(notional) + ' USDT (' + fmt(margin) + ' XP × ' + state.tradeLev + 'x @ ' + fmtUsdt4(xp.xpUsdt) + ' USDT)' + btcSize + goldSize;
     $('posOpenBtn').textContent = 'Open ' + state.tradeDir.toUpperCase() + ' ' + state.tradeLev + 'x';
   }
   // Bucket 15m candles into a longer timeframe (n consecutive candles
@@ -1335,15 +1414,22 @@
     }
     return out;
   }
-  // Draw the terminal chart for whichever market is active.
-  function drawTerminalChart() {
+  // Draw the terminal chart for whichever market is active. cv is the
+  // canvas to draw on — the terminal's own chart by default; the account
+  // dashboard passes its own canvas to reuse this renderer.
+  function drawTerminalChart(cv) {
     if (state.tradeMarket === 'btc') {
       const raw = state.btcCandles || [];
       const n = state.tradeTf === '1h' ? 4 : state.tradeTf === '1d' ? 96 : 1;
-      drawXpChart(bucketCandles(raw, n), state.xp && state.xp.btcUsd, null,
+      drawXpChart(bucketCandles(raw, n), state.xp && state.xp.btcUsd, cv,
         (v) => '$' + fmt(v), 'Live BTC candles are loading — showing the live price.');
+    } else if (state.tradeMarket === 'gold') {
+      const raw = state.goldCandles || [];
+      const n = state.tradeTf === '1h' ? 4 : state.tradeTf === '1d' ? 96 : 1;
+      drawXpChart(bucketCandles(raw, n), state.xp && state.xp.goldUsd, cv,
+        (v) => '$' + fmt(v), 'Live Gold candles are loading — showing the live price.');
     } else {
-      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr);
+      drawXpChart(state.xpCandles || [], state.xp && state.xp.xpPkr, cv);
     }
   }
   async function loadBtcCandles() {
@@ -1356,20 +1442,68 @@
       }
       state.btcCandles = list;
       drawTerminalChart();
+      drawDashTradeChart();
       $('tNote').textContent = (list && list.length < 2)
         ? 'Live BTC candles are loading — showing the live price.'
         : 'Live BTC candles from Binance (BTC/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
     } catch (e) { /* keep placeholders */ }
   }
+  async function loadGoldCandles() {
+    try {
+      // Reuse the landing's live PAXG klines when present, else fetch them.
+      // When PAXG klines are unavailable the endpoint returns a live line
+      // from sampled gold prices — convert it to 1-point candles so the
+      // same chart renderer draws it.
+      const d0 = state.market && state.market.PAXGUSDT;
+      let list = null, mode = null;
+      if (d0 && d0.mode === 'candles' && d0.candles && d0.candles.length) { list = d0.candles; mode = 'candles'; }
+      else if (d0 && d0.mode === 'line' && d0.prices && d0.prices.length) { list = d0.prices.map((p) => ({ t: p.t, o: p.p, h: p.p, l: p.p, c: p.p, v: 0 })); mode = 'line'; }
+      if (!list) {
+        const d = await api('/api/market-candles?symbol=PAXGUSDT');
+        if (d.mode === 'candles') { list = d.candles || []; mode = 'candles'; }
+        else { list = (d.prices || []).map((p) => ({ t: p.t, o: p.p, h: p.p, l: p.p, c: p.p, v: 0 })); mode = 'line'; }
+      }
+      state.goldCandles = list || [];
+      state.goldMode = mode;
+      drawTerminalChart();
+      drawDashTradeChart();
+      $('tNote').textContent = (list && list.length < 2)
+        ? 'Live Gold candles are loading — showing the live price.'
+        : mode === 'line'
+        ? 'Gold chart is a live line from sampled gold prices (PAXG candles unavailable). Chart prices in USDT.'
+        : 'Live Gold candles from Binance (PAXG/USDT, 15m). Chart prices in USDT.' + (state.marketStale ? ' (showing last saved values)' : '');
+    } catch (e) { /* keep placeholders */ }
+  }
   function loadTerminalChart() {
     if (state.tradeMarket === 'btc') loadBtcCandles();
+    else if (state.tradeMarket === 'gold') loadGoldCandles();
     else loadXpCandles();
+  }
+  // Account dashboard trade display: the SAME terminal chart renderer,
+  // drawn onto the dashboard canvas for whichever market is selected.
+  // Redrawn when the account view opens, when the market changes, and
+  // whenever fresh candles arrive — so the trade display is live under
+  // the account, not just a button to the terminal.
+  function drawDashTradeChart() {
+    const cv = $('dashTradeChart');
+    if (!cv) return;
+    drawTerminalChart(cv);
+    const m = state.tradeMarket;
+    const note = $('dashTradeNote');
+    if (note) {
+      note.textContent = m === 'btc' ? 'Live BTC candles from Binance (BTC/USDT, 15m).'
+        : m === 'gold' ? (state.goldMode === 'line' ? 'Gold chart is a live line from sampled gold prices (PAXG candles unavailable).' : 'Live Gold candles from Binance (PAXG/USDT, 15m).')
+        : 'Live XP candles from prices sampled by this server.';
+    }
+    const mk = $('dashTradeMarket');
+    if (mk) mk.textContent = m === 'btc' ? 'BTC / USDT — live' : m === 'gold' ? 'Gold (PAXG) / USDT — live' : 'XP — live';
   }
   function setTradeMarket(market) {
     state.tradeMarket = market;
     document.querySelectorAll('.mkt-btn').forEach((x) => x.classList.toggle('active', x.dataset.market === market));
     updateTradePrices();
     loadTerminalChart();
+    drawDashTradeChart();
   }
   document.querySelectorAll('.mkt-btn').forEach((b) => b.addEventListener('click', () => setTradeMarket(b.dataset.market)));
   async function loadXpCandles() {
@@ -1379,6 +1513,7 @@
       state.heroCandles = state.xpCandles;
       drawXpChart(state.xpCandles, d.currentPricePkr);
       drawTradePreview();
+      drawDashTradeChart();
       renderMarketTable(); // live markets table (XP sparkline)
       $('tNote').textContent = (d.candles && d.candles.length < 2)
         ? 'Candles are built from the XP price sampled by this server; history is still growing. Chart prices in USDT.'
@@ -1396,12 +1531,14 @@
     if (!state.token) return;
     try {
       const d = await api('/api/positions');
-      if (d.atmXp != null) $('tAtm').textContent = fmt(d.atmXp) + ' XP';
+      if (d.gameXp != null) { $('tGame').textContent = fmt(d.gameXp) + ' XP'; updateGameBalances(d.gameXp); }
       const posRow = (p) => {
         const pnl = p.pnlXp >= 0 ? '+' + fmt(p.pnlXp) : '−' + fmt(Math.abs(p.pnlXp));
-        if ((p.market || 'xp') === 'btc') {
+        const mkt = p.market || 'xp';
+        if (mkt === 'btc' || mkt === 'gold') {
+          const label = mkt === 'btc' ? 'BTC' : 'Gold';
           const usd = (v) => v === null || v === undefined ? '—' : '$' + fmt(v);
-          return '<div class="pos-row"><div><b>BTC ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + usd(p.entryPriceUsdt) + ' USDT' +
+          return '<div class="pos-row"><div><b>' + label + ' ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x ' + p.marginMode + '</b> — ' + fmt(p.marginXp) + ' XP @ ' + usd(p.entryPriceUsdt) + ' USDT' +
             '<br><span class="muted">Now ' + usd(p.currentPriceUsdt) + ' • Liq ' + usd(p.liquidationPriceUsdt) + ' USDT' + (p.tpPriceUsdt ? ' • TP ' + usd(p.tpPriceUsdt) : '') + (p.slPriceUsdt ? ' • SL ' + usd(p.slPriceUsdt) : '') + ' • P/L ' + (p.pnlUsdt >= 0 ? '+' : '') + fmt(p.pnlUsdt) + ' USDT</span></div>' +
             '<div style="text-align:right"><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + pnl + ' XP</b><br><button class="btn ghost" data-pos-close="' + p.id + '">Close</button></div></div>';
         }
@@ -1421,8 +1558,11 @@
       }));
       $('posHistory').innerHTML = d.closed.length
         ? d.closed.map((p) => {
-            const label = (p.market || 'xp') === 'btc'
+            const mkt = p.market || 'xp';
+            const label = mkt === 'btc'
               ? 'BTC ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ $' + fmt(p.entryPriceUsdt) + ' USDT'
+              : mkt === 'gold'
+              ? 'Gold ' + p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ $' + fmt(p.entryPriceUsdt) + ' USDT'
               : p.direction.toUpperCase() + ' ' + p.leverage + 'x • ' + fmt(p.marginXp) + ' XP @ ' + pkrToUsdt(p.entryPricePkr) + ' USDT';
             return '<li><span>' + label + ' • ' + esc(p.closeReason || 'closed') + '</span><b class="' + (p.pnlXp >= 0 ? 'g' : 'r') + '">' + (p.pnlXp >= 0 ? '+' : '') + fmt(p.pnlXp) + ' XP</b></li>';
           }).join('')
@@ -1471,12 +1611,12 @@
   $('posOpenBtn').addEventListener('click', async () => {
     // TP / SL are typed in USDT (the chart axis unit). For XP the server
     // stores prices in PKR internally, so convert at submit time. For BTC
-    // the server stores USDT directly — send the typed values as-is.
+    // and Gold the server stores USDT directly — send the typed values as-is.
     const rate = state.xp && state.xp.usdPkr;
     const tpUsdt = parseFloat($('posTp').value);
     const slUsdt = parseFloat($('posSl').value);
-    const isBtc = state.tradeMarket === 'btc';
-    if ((tpUsdt || slUsdt) && !isBtc && !rate) { msg('Live price unavailable — try again in a moment.', false); return; }
+    const isUsdt = state.tradeMarket === 'btc' || state.tradeMarket === 'gold';
+    if ((tpUsdt || slUsdt) && !isUsdt && !rate) { msg('Live price unavailable — try again in a moment.', false); return; }
     try {
       const d = await api('/api/positions/open', {
         method: 'POST',
@@ -1486,12 +1626,13 @@
           marginXp: $('posMargin').value,
           leverage: state.tradeLev,
           marginMode: state.tradeMm,
-          tp: tpUsdt ? (isBtc ? tpUsdt : Math.round(tpUsdt * rate * 100) / 100) : null,
-          sl: slUsdt ? (isBtc ? slUsdt : Math.round(slUsdt * rate * 100) / 100) : null,
+          tp: tpUsdt ? (isUsdt ? tpUsdt : Math.round(tpUsdt * rate * 100) / 100) : null,
+          sl: slUsdt ? (isUsdt ? slUsdt : Math.round(slUsdt * rate * 100) / 100) : null,
         },
       });
-      const entryTxt = isBtc ? '$' + fmt(d.entryPriceUsdt) + ' USDT' : pkrToUsdt(d.entryPricePkr) + ' USDT';
-      msg('Position opened: ' + (isBtc ? 'BTC ' : '') + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + entryTxt + '.');
+      const entryTxt = isUsdt ? '$' + fmt(d.entryPriceUsdt) + ' USDT' : pkrToUsdt(d.entryPricePkr) + ' USDT';
+      const mktTxt = state.tradeMarket === 'btc' ? 'BTC ' : state.tradeMarket === 'gold' ? 'Gold ' : '';
+      msg('Position opened: ' + mktTxt + d.direction.toUpperCase() + ' ' + d.leverage + 'x, ' + fmt(d.marginXp) + ' XP @ ' + entryTxt + '.');
       loadPositions(); loadMe();
     } catch (e) { msg(errText(e), false); }
   });
@@ -1714,6 +1855,7 @@
         $('oSupplyTotal').textContent = fmt(s.totalSupply) + ' XP (actual ' + fmt(s.actual) + ')';
         $('oSupplyHouseAtm').textContent = fmt(s.houseAtm) + ' XP';
         $('oSupplyHouseCash').textContent = fmt(s.houseCash) + ' XP';
+        $('oSupplyGame').textContent = fmt(s.gameTotal) + ' XP';
         $('oSupplyMembers').textContent = fmt(s.membersTotal) + ' XP';
         $('oSupplyCirc').textContent = fmt(s.circulating) + ' XP';
         $('oSupplyMargins').textContent = fmt(s.openMargins) + ' XP';
@@ -1822,12 +1964,19 @@
       document.querySelectorAll('[data-reject-pur]').forEach((el) => el.addEventListener('click', async () => {
         try { await api('/api/owner/approve-purchase', { owner: true, method: 'POST', body: { purchaseId: el.dataset.rejectPur, approve: false } }); msg('Purchase rejected.'); openOwner(); } catch (e) { msg(errText(e), false); }
       }));
-      $('ownerAccounts').innerHTML = '<table><tr><th>Name</th><th>Email</th><th>Referral</th><th>ATM</th><th>Cash</th><th>Status</th><th></th></tr>' +
-        d.accounts.map((a) => '<tr><td>' + esc(a.name) + ' ' + statusBadge(a.statusTag) + '</td><td>' + esc(a.email) + '</td><td>' + esc(a.referral_code) + '</td><td>' + fmt(a.atm_xp) + '</td><td>' + fmt(a.cash_xp) + '</td><td>' + esc(a.status) + (a.verified ? ' ✓' : '') + '</td>' +
+      $('ownerAccounts').innerHTML = '<table><tr><th>Name</th><th>Email</th><th>Referral</th><th>ATM</th><th>Cash</th><th>Game</th><th>Status</th><th></th></tr>' +
+        d.accounts.map((a) => {
+          // The root account (referral code EXP-6CV2E3) stands out in
+          // this panel only — a gold ROOT badge + highlighted row. It is
+          // never marked anywhere members can see it.
+          const isRoot = a.referral_code === 'EXP-6CV2E3';
+          return '<tr' + (isRoot ? ' class="root-row"' : '') + '><td>' + esc(a.name) + (isRoot ? ' <span class="badge gold">ROOT</span>' : '') + ' ' + statusBadge(a.statusTag) + '</td><td>' + esc(a.email) + '</td><td>' + esc(a.referral_code) + '</td><td>' + fmt(a.atm_xp) + '</td><td>' + fmt(a.cash_xp) + '</td><td>' + fmt(a.game_xp) + '</td><td>' + esc(a.status) + (a.verified ? ' ✓' : '') + '</td>' +
           '<td><button class="btn ghost" data-view-account="' + a.id + '">View</button> ' +
           '<button class="btn ghost" data-suspend="' + a.id + '">' + (a.status === 'suspended' ? 'Unsuspend' : 'Suspend') + '</button> ' +
           '<button class="btn ghost" data-verify-now="' + esc(a.email) + '">Verify now</button> ' +
-          '<button class="btn ghost" data-unblock="' + esc(a.email) + '">Unblock</button></td></tr>').join('') + '</table>';
+          '<button class="btn ghost" data-unblock="' + esc(a.email) + '">Unblock</button>' +
+          (isRoot ? '' : ' <button class="btn red" data-delete-account="' + a.id + '">Delete</button>') + '</td></tr>';
+        }).join('') + '</table>';
       // Transfer form: From / To pickers use the same account list.
       const trOpts = '<option value="">Pick an account…</option>' +
         d.accounts.map((a) => '<option value="' + esc(a.email) + '">' + esc(a.name) + ' • ' + esc(a.email) + '</option>').join('');
@@ -1837,8 +1986,12 @@
       // the accounts-list View buttons and the referral-code lookup).
       function showOwnerAccountDetail(v) {
         const a = v.account;
+        // The root account (EXP-6CV2E3) shows a gold ROOT badge in this
+        // panel-only detail view too — never anywhere members can see it.
+        const isRoot = a.referral_code === 'EXP-6CV2E3';
+        $('ownerAccountDetail').classList.toggle('root-detail', isRoot);
         $('ownerAccountDetail').innerHTML =
-          '<div class="kv"><span>Name</span><b>' + esc(a.name) + '</b></div>' +
+          '<div class="kv"><span>Name</span><b>' + esc(a.name) + (isRoot ? ' <span class="badge gold">ROOT</span>' : '') + '</b></div>' +
           '<div class="kv"><span>Email</span><b>' + esc(a.email) + '</b></div>' +
           '<div class="kv"><span>Phone</span><b>' + esc(a.phone || '—') + '</b></div>' +
           '<div class="kv"><span>Referral code</span><b>' + esc(a.referral_code) + '</b></div>' +
@@ -1846,6 +1999,7 @@
           '<div class="kv"><span>Status</span><b>' + esc(a.status) + '</b></div>' +
           '<div class="kv"><span>ATM</span><b>' + fmt(a.atm_xp) + ' XP</b></div>' +
           '<div class="kv"><span>Cash</span><b>' + fmt(a.cash_xp) + ' XP</b></div>' +
+          '<div class="kv"><span>Game balance</span><b>' + fmt(a.game_xp) + ' XP</b></div>' +
           '<div class="kv"><span>Verified referrals</span><b>' + v.referrals.verifiedCount + ' of ' + v.referrals.total + '</b></div>' +
           '<h3 style="margin-top:14px">Referred accounts</h3>' +
           (v.referrals.list.length ? '<ul class="list">' + v.referrals.list.map((x) => '<li><span>' + esc(x.name) + '</span><span class="badge ' + (x.verified ? 'green' : 'gold') + '">' + (x.verified ? 'Verified' : 'Pending') + '</span></li>').join('') + '</ul>' : '<p class="muted">No referrals yet.</p>') +
@@ -1884,6 +2038,43 @@
       document.querySelectorAll('[data-unblock]').forEach((el) => el.addEventListener('click', async () => {
         try { await api('/api/owner/unblock', { owner: true, method: 'POST', body: { email: el.dataset.unblock } }); msg('Account unblocked.'); openOwner(); } catch (e) { msg(errText(e), false); }
       }));
+      // Delete account: two taps — the first arms the button ("Confirm
+      // delete?"), the second really deletes. The root account has no
+      // Delete button at all and can never be deleted. Open positions
+      // are closed at the current price and the full ATM + Cash + Game
+      // balance returns to the house, so the 10,000 supply never moves.
+      document.querySelectorAll('[data-delete-account]').forEach((el) => el.addEventListener('click', async () => {
+        if (el.dataset.armed !== '1') {
+          el.dataset.armed = '1';
+          el.textContent = 'Confirm delete?';
+          return;
+        }
+        try {
+          const d = await api('/api/owner/delete-account', { owner: true, method: 'POST', body: { accountId: el.dataset.deleteAccount } });
+          msg('Deleted ' + d.name + ' (' + d.email + '). ' + fmt(d.totalReturned) + ' XP returned to the house; ' + d.positionsClosed + ' open position(s) closed.');
+          openOwner();
+        } catch (e) { msg(errText(e), false); }
+      }));
+      // One email = one account: flag case-insensitive duplicate emails
+      // already in the database (legacy variants). The owner picks which
+      // extra account to delete with the Delete button above — nothing
+      // is ever deleted or merged automatically.
+      const dupGroups = {};
+      d.accounts.forEach((a) => {
+        const key = String(a.email || '').trim().toLowerCase();
+        (dupGroups[key] = dupGroups[key] || []).push(a);
+      });
+      const dups = Object.values(dupGroups).filter((g) => g.length > 1);
+      const dupBox = $('ownerDupEmails');
+      if (dups.length) {
+        dupBox.style.display = 'block';
+        dupBox.innerHTML = '<p><b>Duplicate emails — the same email on more than one account:</b></p>' +
+          dups.map((g) => '<p>' + g.map((a) => esc(a.name) + ' (' + esc(a.email) + ', ' + esc(a.referral_code) + ')').join(' · ') + '</p>').join('') +
+          '<p class="muted">One email = one account. Use the Delete button on the extra account to remove it — nothing is deleted automatically.</p>';
+      } else {
+        dupBox.style.display = 'none';
+        dupBox.innerHTML = '';
+      }
       $('ownerMilestones').innerHTML = d.milestones.length ? d.milestones.map((m) => {
         return '<div class="kv"><span>' + esc(m.name) + ' • ' + esc(m.status) + '</span><span>' +
           (m.status === 'pending' ? '<button class="btn gold" data-milestone="' + m.id + '">Mark paid</button>' : 'Paid ' + fmt(m.investment_back_xp) + ' XP + ' + fmt(m.bonus_xp) + ' XP bonus') + '</span></div>';
@@ -2005,7 +2196,10 @@
       try {
         const d = await api('/api/me');
         setLoggedIn(d.account);
-        loadMe();
+        // Returning user with a valid token: land on the account
+        // dashboard too, like a fresh login. (Fresh logged-out visitors
+        // still get the register-first landing — untouched.)
+        show('account');
         loadNotifCount();
       } catch (e) { setLoggedOut(); }
     }

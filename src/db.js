@@ -52,7 +52,7 @@ async function runSchema() {
 // either the pool or a transaction client — both expose .query.
 async function getRootAccount(client) {
   const c = client || getPool();
-  return c.query('SELECT id, atm_xp, cash_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
+  return c.query('SELECT id, atm_xp, cash_xp, game_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
 }
 
 // Fixed supply 10,000 XP (owner order 2026-12-06): total supply =
@@ -72,7 +72,7 @@ async function topUpSupply(pool) {
     const root = await getRootAccount(p);
     if (!root.rows.length) return { toppedUp: 0, reason: 'no_root_account' };
     const totals = await p.query(
-      `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) AS balances,
+      `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) + COALESCE(SUM(game_xp),0) AS balances,
               (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS margins
        FROM accounts`
     );
@@ -188,7 +188,7 @@ const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 function statusTagFor(account, hasPendingWithdrawal) {
   if (!account.verified) return null;
   if (hasPendingWithdrawal) return 'withdraw';
-  if (num(account.atm_xp) + num(account.cash_xp) > 0) return 'active';
+  if (num(account.atm_xp) + num(account.cash_xp) + num(account.game_xp) > 0) return 'active';
   return 'verified';
 }
 

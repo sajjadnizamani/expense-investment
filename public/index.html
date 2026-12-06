@@ -46,6 +46,7 @@
       <button data-view="withdraw">Withdraw</button>
     </div>
     <div class="top-actions">
+      <a class="btn ghost" href="/Expense-Investment.apk" download>Download App (Android)</a>
       <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
       <span class="nav-name" id="navName" style="display:none"></span>
       <button class="btn ghost bell-btn" id="notifBellBtn" type="button" style="display:none" aria-label="Notifications"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span class="bell-count" id="notifCount" style="display:none"></span></button>
@@ -71,6 +72,7 @@
         <div class="hero-cta">
           <span class="change-badge" id="heroChangeBadge">24h change: —</span>
           <button class="btn gold" id="startEarningBtn" type="button">Start earning ↓</button>
+          <a class="btn" href="/Expense-Investment.apk" download>Download App (Android)</a>
         </div>
         <div class="hero-tabs" role="tablist" aria-label="Market">
           <button id="heroBtcBtn" class="btn ghost tf-btn active" type="button">BTC</button>
@@ -280,13 +282,39 @@
   <!-- MY ACCOUNT -->
   <section class="view" id="view-account">
     <div class="grid">
-      <div class="card" id="dashGames">
+      <div class="card" id="dashGames" style="grid-column: 1 / -1">
         <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
         <h3>Play games</h3>
-        <p class="muted">Trade XP, spin the Lucky Wheel, crack the Code Breaker — all for real XP.</p>
-        <button class="btn" id="dashTradeBtn" type="button">Trade XP</button>
-        <button class="btn gold" id="dashWheelBtn" type="button">Lucky Wheel</button>
-        <button class="btn gold" id="dashCbBtn" type="button">Code Breaker</button>
+        <p class="muted">Trade XP, BTC and Gold, spin the Lucky Wheel, crack the Code Breaker — all for real XP. Watch them live below, then open a game to play.</p>
+        <div class="grid" style="margin-top:12px">
+          <div class="card">
+            <div class="ic b"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l5-6 4 3 6-8"/><path d="M14 6h4v4"/></svg></div>
+            <h3>Trade — live chart <span class="badge gold">PREVIEW</span></h3>
+            <p class="muted" id="dashTradeMarket">Live XP candles — follow the terminal market.</p>
+            <canvas class="chart" id="dashTradeChart" width="600" height="180"></canvas>
+            <p class="muted" id="dashTradeNote">Loading live prices…</p>
+            <button class="btn" id="dashTradeBtn" type="button">Trade XP</button>
+          </div>
+          <div class="card">
+            <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
+            <h3>Lucky Wheel — preview <span class="badge gold">PREVIEW</span></h3>
+            <p class="muted">Watch the wheel spin in a demo round: the pin lands on a number 0–9. Demo only — no XP involved, no real game.</p>
+            <div class="wheel-preview" id="dashWheelPreview" aria-hidden="true">
+              <div class="wheel-disc" id="dashWheelDisc"></div>
+              <div class="wp-hub">10×</div>
+              <div class="wp-pin"></div>
+            </div>
+            <p class="muted" id="dashWheelResult">Pin landed on 7 — demo only, no XP involved.</p>
+            <button class="btn gold" id="dashWheelBtn" type="button">Lucky Wheel</button>
+          </div>
+          <div class="card">
+            <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg></div>
+            <h3>Code Breaker — preview <span class="badge gold">PREVIEW</span></h3>
+            <p class="muted">Watch a demo round play: guess the secret 4-digit code in 8 tries. Demo only — no XP involved, no real game.</p>
+            <ul class="list" id="dashCbPreview" aria-hidden="true"><li class="muted">Loading demo…</li></ul>
+            <button class="btn gold" id="dashCbBtn" type="button">Code Breaker</button>
+          </div>
+        </div>
       </div>
       <div class="card" id="profileCard">
         <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
@@ -411,13 +439,14 @@
         <div class="btn-row" id="marketRow" style="margin-top:12px">
           <button class="btn ghost tf-btn mkt-btn active" data-market="xp" type="button">XP</button>
           <button class="btn ghost tf-btn mkt-btn" data-market="btc" type="button">BTC</button>
+          <button class="btn ghost tf-btn mkt-btn" data-market="gold" type="button">Gold</button>
         </div>
         <div class="kv"><span id="tPriceLabel">1 XP price</span><b class="xp" id="tXpPrice">—</b></div>
         <div class="kv"><span id="tUsdLabel">1 XP (USDT)</span><b id="tXpUsd">—</b></div>
         <div class="kv"><span id="tHlLabel">24h High / Low (USDT)</span><b id="tXp24hHL">—</b></div>
         <div class="kv"><span>24h change</span><b id="tXp24h">—</b></div>
         <p class="muted" id="tXp24hSince"></p>
-        <div class="kv"><span>Available ATM</span><b class="xp" id="tAtm">—</b></div>
+        <div class="kv"><span>Game balance</span><b class="xp" id="tGame">—</b></div>
         <div class="btn-row" id="tfRow" style="margin-top:12px">
           <button class="btn ghost tf-btn active" data-tf="15m">15m</button>
           <button class="btn ghost tf-btn" data-tf="1h">1h</button>
@@ -435,8 +464,8 @@
           <button class="btn" id="dirLongBtn">LONG ▲</button>
           <button class="btn red" id="dirShortBtn">SHORT ▼</button>
         </div>
-        <label>Margin (XP, min 2)</label>
-        <input id="posMargin" type="number" min="2" step="1" placeholder="10">
+        <label>Margin (XP, min 10)</label>
+        <input id="posMargin" type="number" min="10" step="1" placeholder="10">
         <label>Leverage</label>
         <div class="btn-row" id="levRow">
           <button class="btn ghost lev-btn" data-lev="1">1x</button>
@@ -456,7 +485,7 @@
         <label>Stop-Loss price (USDT, optional)</label>
         <input id="posSl" type="number" min="0" step="0.0001" placeholder="Below entry for LONG">
         <button class="btn gold" id="posOpenBtn">Open LONG 10x</button>
-        <p class="muted">Perpetual-style: no expiry — close manually, or TP / SL / liquidation closes it. Liquidation (Isolated) loses the margin; Cross can also wipe the ATM balance backing it. TP / SL are checked when the site is polled, not by a 24/7 engine.</p>
+        <p class="muted">Perpetual-style: no expiry — close manually, or TP / SL / liquidation closes it. Liquidation (Isolated) loses the margin; Cross can also wipe the Game balance backing it. TP / SL are checked when the site is polled, not by a 24/7 engine. Margin comes from your Game balance — transfer XP there first (minimum 10 XP).</p>
       </div>
     </div>
     <div class="grid" style="margin-top:16px">
@@ -469,6 +498,21 @@
         <ul class="list" id="posHistory"><li class="muted">No trades yet.</li></ul>
       </div>
     </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card game-balance-card">
+        <h3>Game balance</h3>
+        <div class="kv"><span>Game balance</span><b class="xp gb-balance">—</b></div>
+        <p class="muted">Trades use your Game balance — never your ATM directly. Transfer at least 10 XP from ATM to play. Trade proceeds return here.</p>
+        <label>Transfer to Game balance (XP, min 10)</label>
+        <input class="gb-to-amt" type="number" min="10" step="1" placeholder="10">
+        <label>Your PIN</label>
+        <input class="gb-pin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn gb-to-btn" type="button">Transfer to Game balance</button>
+        <label>Move back to ATM (XP, no minimum)</label>
+        <input class="gb-back-amt" type="number" min="1" step="1" placeholder="10">
+        <button class="btn ghost gb-back-btn" type="button">Move back to ATM</button>
+      </div>
+    </div>
   </section>
 
   <!-- WHEEL -->
@@ -477,16 +521,31 @@
       <div class="card">
         <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
         <h2>Lucky Wheel</h2>
-        <p class="muted">Pick a number 0–9. If the pin lands on your number, your bet becomes <b>10x</b>. Otherwise the bet is lost. Minimum bet 2 XP.</p>
+        <p class="muted">Pick a number 0–9. If the pin lands on your number, your bet becomes <b>10x</b>. Otherwise the bet is lost. Minimum bet 10 XP. Bets come from your Game balance — transfer XP there first.</p>
         <div class="wheel-grid" id="wheelGrid"></div>
-        <label>Bet (XP, min 2)</label>
-        <input id="wheelBet" type="number" min="2" step="1" placeholder="2">
+        <label>Bet (XP, min 10)</label>
+        <input id="wheelBet" type="number" min="10" step="1" placeholder="10">
         <button class="btn gold" id="spinBtn">Spin the Wheel</button>
         <div class="wheel-result" id="wheelResult"></div>
       </div>
       <div class="card">
         <h3>Your recent spins</h3>
         <ul class="list" id="spinList"><li class="muted">No spins yet.</li></ul>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card game-balance-card">
+        <h3>Game balance</h3>
+        <div class="kv"><span>Game balance</span><b class="xp gb-balance">—</b></div>
+        <p class="muted">Wheel bets use your Game balance — never your ATM directly. Transfer at least 10 XP from ATM to play. Winnings return here.</p>
+        <label>Transfer to Game balance (XP, min 10)</label>
+        <input class="gb-to-amt" type="number" min="10" step="1" placeholder="10">
+        <label>Your PIN</label>
+        <input class="gb-pin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn gb-to-btn" type="button">Transfer to Game balance</button>
+        <label>Move back to ATM (XP, no minimum)</label>
+        <input class="gb-back-amt" type="number" min="1" step="1" placeholder="10">
+        <button class="btn ghost gb-back-btn" type="button">Move back to ATM</button>
       </div>
     </div>
   </section>
@@ -497,9 +556,9 @@
       <div class="card">
         <div class="ic y"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/><circle cx="12" cy="16" r="1.4" fill="currentColor"/></svg></div>
         <h2>Code Breaker</h2>
-        <p class="muted">A secret <b>4-digit code</b> is set by the server. Guess it in <b>8 tries</b> — after each guess you are told how many digits are right in the right place (<b>exact</b>) and how many are right in the wrong place (<b>partial</b>). Solve it and win a bonus: <b>5x</b> in 4 tries or less, <b>3x</b> in 5–6 tries, <b>2x</b> in 7–8 tries. Fail in 8 tries and the stake is lost. Minimum stake 2 XP.</p>
-        <label>Stake (XP, min 2)</label>
-        <input id="cbStake" type="number" min="2" step="1" placeholder="2">
+        <p class="muted">A secret <b>4-digit code</b> is set by the server. Guess it in <b>8 tries</b> — after each guess you are told how many digits are right in the right place (<b>exact</b>) and how many are right in the wrong place (<b>partial</b>). Solve it and win a bonus: <b>5x</b> in 4 tries or less, <b>3x</b> in 5–6 tries, <b>2x</b> in 7–8 tries. Fail in 8 tries and the stake is lost. Minimum stake 10 XP. Stakes come from your Game balance — transfer XP there first.</p>
+        <label>Stake (XP, min 10)</label>
+        <input id="cbStake" type="number" min="10" step="1" placeholder="10">
         <button class="btn gold" id="cbStartBtn">Start a game</button>
         <div id="cbPlay" style="display:none;margin-top:14px">
           <div class="kv"><span>Attempts left</span><b id="cbLeft">8</b></div>
@@ -513,6 +572,21 @@
       <div class="card">
         <h3>Your recent games</h3>
         <ul class="list" id="cbGames"><li class="muted">No games yet.</li></ul>
+      </div>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card game-balance-card">
+        <h3>Game balance</h3>
+        <div class="kv"><span>Game balance</span><b class="xp gb-balance">—</b></div>
+        <p class="muted">Code Breaker stakes use your Game balance — never your ATM directly. Transfer at least 10 XP from ATM to play. Winnings return here.</p>
+        <label>Transfer to Game balance (XP, min 10)</label>
+        <input class="gb-to-amt" type="number" min="10" step="1" placeholder="10">
+        <label>Your PIN</label>
+        <input class="gb-pin" type="password" inputmode="numeric" maxlength="8" placeholder="••••">
+        <button class="btn gb-to-btn" type="button">Transfer to Game balance</button>
+        <label>Move back to ATM (XP, no minimum)</label>
+        <input class="gb-back-amt" type="number" min="1" step="1" placeholder="10">
+        <button class="btn ghost gb-back-btn" type="button">Move back to ATM</button>
       </div>
     </div>
   </section>
@@ -628,7 +702,8 @@
         <div class="kv"><span>Total supply</span><b id="oSupplyTotal">—</b></div>
         <div class="kv"><span>House (ATM)</span><b id="oSupplyHouseAtm">—</b></div>
         <div class="kv"><span>House (Cash)</span><b id="oSupplyHouseCash">—</b></div>
-        <div class="kv"><span>Members (ATM + Cash)</span><b id="oSupplyMembers">—</b></div>
+        <div class="kv"><span>Game balance (all accounts)</span><b id="oSupplyGame">—</b></div>
+        <div class="kv"><span>Members (ATM + Cash + Game)</span><b id="oSupplyMembers">—</b></div>
         <div class="kv"><span>Circulating (members + open margins)</span><b id="oSupplyCirc">—</b></div>
         <div class="kv"><span>Open margins</span><b id="oSupplyMargins">—</b></div>
         <p class="muted" id="oSupplyWarn" style="display:none;color:#e63946"></p>
@@ -687,6 +762,7 @@
       </div>
       <div class="card">
         <h3>Accounts</h3>
+        <div id="ownerDupEmails" class="notice" style="display:none"></div>
         <div id="ownerAccounts" style="overflow-x:auto"></div>
       </div>
       <div class="card">

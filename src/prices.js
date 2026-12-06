@@ -294,6 +294,41 @@ async function getBtcUsd(pool) {
   }
 }
 
+// Live Gold price in USD (1 oz, PAX Gold — tracks gold). Primary:
+// Binance public ticker (no key). Fallback: CoinGecko simple price
+// (pax-gold, no key). Cached 60 seconds. Never throws: on any failure
+// it returns the last cached value flagged stale, or goldUsd null —
+// the terminal then shows "—", never a fabricated number.
+const GOLD_TICKER_URL = 'https://api.binance.com/api/v3/ticker/price?symbol=PAXGUSDT';
+const GOLD_CG_URL = 'https://api.coingecko.com/api/v3/simple/price?ids=pax-gold&vs_currencies=usd';
+const GOLD_TTL_SEC = 60;
+async function getGoldUsd(pool) {
+  const cached = await getCached(pool, 'goldusd', GOLD_TTL_SEC);
+  if (cached && cached.ageSec < GOLD_TTL_SEC) {
+    return { goldUsd: cached.value.goldUsd, stale: false, updatedAt: cached.updatedAt };
+  }
+  try {
+    let price = null;
+    try {
+      const t = await fetchJson(GOLD_TICKER_URL);
+      price = parseFloat(t && t.price);
+    } catch (e) { /* fall through to CoinGecko */ }
+    if (!price || price <= 0) {
+      const cg = await fetchJson(GOLD_CG_URL);
+      price = parseFloat(cg && cg['pax-gold'] && cg['pax-gold'].usd);
+    }
+    if (!price || price <= 0) throw new Error('No Gold price from Binance or CoinGecko');
+    const value = { goldUsd: round2(price) };
+    await setCached(pool, 'goldusd', value);
+    return { ...value, stale: false, updatedAt: new Date().toISOString() };
+  } catch (e) {
+    if (cached) {
+      return { goldUsd: cached.value.goldUsd, stale: true, updatedAt: cached.updatedAt, error: String(e.message || e) };
+    }
+    return { goldUsd: null, stale: true, updatedAt: null, error: String(e.message || e) };
+  }
+}
+
 // Live BTC / Gold market candles for the landing-page trading scene.
 // Real Binance klines only (15m, last 100) — never fabricated.
 // symbol = 'BTCUSDT' (Bitcoin) or 'PAXGUSDT' (PAX Gold, tracks gold).
@@ -378,4 +413,4 @@ async function getGoldLine(pool) {
   return { ok: true, symbol: 'PAXGUSDT', mode: 'line', prices, price, stale, updatedAt };
 }
 
-module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, getBtcUsd, getMarketCandles, getGoldLine, parseKlines, xpBtcValue, xpValuesFromRates, round2, round4, round8 };
+module.exports = { getXpPrice, getUsdPkr, getXpCandles, getXp24hStats, getP2pRate, getBtcUsd, getGoldUsd, getMarketCandles, getGoldLine, parseKlines, xpBtcValue, xpValuesFromRates, round2, round4, round8 };
