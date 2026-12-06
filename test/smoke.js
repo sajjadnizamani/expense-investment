@@ -1166,9 +1166,9 @@ async function main() {
     ok('hero arrow follows the real 24h change (no fixed rising arrow)', !appJs8.includes('Rising green arrow') && !appJs8.includes('rising green arrow') && appJs8.includes('heroChange()') && appJs8.includes('xp24hChangePct') && appJs8.includes("dir: up ? 'up' : 'down'") && appJs8.includes('chg === 0'));
     ok('hero scene fetches real BTC/Gold klines with HD canvas', appJs8.includes('/api/market-candles?symbol=') && appJs8.includes('PAXGUSDT') && appJs8.includes('BTCUSDT') && appJs8.includes('fitCanvas') && appJs8.includes('devicePixelRatio') && appJs8.includes('loadMarketCandles') && appJs8.includes('setHeroAsset'));
     ok('hero chart draws real volume bars (not sample counts)', appJs8.includes('Real Binance volume bars') && !appJs8.includes('Activity bars') && !appJs8.includes('c.n || 1'));
-    ok('landing price is EUR + USDT only, terminal keeps the triple', appJs8.includes('formatXpPriceLanding') && appJs8.includes("fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT'") && appJs8.includes('const pair = formatXpPriceLanding(xp);') && appJs8.includes("$('homeXpPrice').textContent = pair;") && appJs8.includes('formatXpPriceLanding(state.xp)') && !appJs8.includes('formatXpPrice(state.xp)') && appJs8.includes("$('tXpPrice').textContent = formatXpPrice(xp);") && appJs8.includes("fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC'"));
+    ok('landing price is EUR + USDT only, terminal chart label matches', appJs8.includes('formatXpPriceLanding') && appJs8.includes("fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT'") && appJs8.includes('const pair = formatXpPriceLanding(xp);') && appJs8.includes("$('homeXpPrice').textContent = pair;") && appJs8.includes('formatXpPriceLanding(state.xp)') && !appJs8.includes('formatXpPrice(state.xp)') && appJs8.includes("$('tXpPrice').textContent = formatXpPriceLanding(xp);") && !appJs8.includes('function formatXpPrice(') && !appJs8.includes("fmtBtc(xp.xpBtc)"));
     const stylesCss8 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
-    ok('landing price stays on one line (nowrap + full-width stat on phones)', stylesCss8.includes('#xpPriceText { white-space: nowrap; }') && stylesCss8.includes('.hero-card .stat b.xp { color: #ffe066; white-space: nowrap; font-size: 16px; }') && stylesCss8.includes('.hero-card .stat:first-child { grid-column: 1 / -1; }') && stylesCss8.includes('grid-template-columns: 1.6fr 1fr 1fr 1fr;') && stylesCss8.includes('white-space: nowrap'));
+    ok('landing price stays on one line (nowrap + full-width stat on phones)', stylesCss8.includes('#xpPriceText { white-space: nowrap; }') && stylesCss8.includes('.hero-card .stat b.xp { color: #ffe066; white-space: nowrap; font-size: 16px; }') && stylesCss8.includes('.hero-card .stat:first-child { grid-column: 1 / -1; }') && stylesCss8.includes('grid-template-columns: 1.6fr 1fr 1fr 1fr;') && stylesCss8.includes('#tXpPrice { white-space: nowrap; }') && stylesCss8.includes('white-space: nowrap'));
     ok('no PKR in any price display (frontend)', !appJs8.includes("'1 XP = ' + fmt(xp.xpPkr)") && !appJs8.includes("fmt(xp.xpPkr) + ' PKR'") && !appJs8.includes("fmt(xp.xp24hHigh) + ' / ' + fmt(xp.xp24hLow) + ' PKR'") && !appJs8.includes("'Live XP price: ' + fmt(price) + ' PKR'"));
     ok('code breaker preview is a labelled scripted demo', appJs8.includes('Demo secret 4729') && appJs8.includes('scripted preview, no XP involved'));
     ok('terminal chart axis is USDT', appJs8.includes('axisUsdt') && appJs8.includes('Chart prices in USDT'));
@@ -1208,8 +1208,8 @@ async function main() {
     const gl = await getGoldLine(getPool());
     ok('gold line returns sampled prices + a live price', gl.mode === 'line' && Array.isArray(gl.prices) && gl.prices.length >= 1 && gl.price > 0);
 
-    // 26. XP price in EUR + USDT on the landing (terminal keeps the
-    // triple), never PKR (owner orders 2026-12-06). Internal PKR math is
+    // 26. XP price in EUR + USDT everywhere (landing + terminal chart
+    // label), never PKR (owner orders 2026-12-06). Internal PKR math is
     // changed. The formula itself lives in src/prices.js + the docs —
     // its currency name never appears on the site.
     // (a) Pure rate math: 5 units of the peg currency.
@@ -1253,6 +1253,47 @@ async function main() {
     );
     r = await call('GET', '/api/token-price');
     ok('old-shape price cache is refreshed to the new shape', r.status === 200 && ((r.data.xpUsdt === null && r.data.stale === true) || (r.data.xpUsdt > 1 && r.data.xpUsdt < 2 && r.data.xpEur > 1 && r.data.xpEur < 2 && r.data.cnyPkr === undefined)));
+
+    // 27. XP amounts are flat XP only — referral bonus 10 XP (not 10x),
+    // withdrawal fees in XP only, transfers in XP only (owner rule
+    // 2026-12-06). Profit distribution stays percentage-based and
+    // trading leverage (1x/5x/10x/20x/50x) is untouched — so the "no 10x"
+    // checks below cover BONUS / FEE / TRANSFER amount strings only, not
+    // the Lucky Wheel 10x payout or the leverage buttons.
+    // (a) Referral bonus: exactly 10 XP flat, in Cash, on verification.
+    r = await call('POST', '/api/owner/create-account', { name: 'Ref Test', email: 'ref@test.local', phone: '03000000011', pin: '2222' }, ownerToken);
+    ok('referrer account created', r.status === 200);
+    const refCode = (await pool.query("SELECT referral_code FROM accounts WHERE email='ref@test.local'")).rows[0].referral_code;
+    const refCashBefore = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='ref@test.local'")).rows[0].cash_xp);
+    r = await call('POST', '/api/register', { name: 'Referred Test', email: 'referred@test.local', phone: '03000000012', pin: '2222', referralCode: refCode, channel: 'sms' });
+    ok('referred account registered with the referrer code', r.status === 200 && !!r.data.accountId);
+    const referredCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='referred@test.local')
+       AND purpose = 'register' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/verify', { email: 'referred@test.local', code: referredCode });
+    ok('referral bonus is exactly 10 XP flat (not 10x)', r.status === 200 && r.data.verified === true && r.data.bonus && r.data.bonus.amount === 10);
+    const refCashAfter = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='ref@test.local'")).rows[0].cash_xp);
+    ok('referrer Cash gained exactly 10 XP', refCashAfter === refCashBefore + 10);
+    const refLedger = await pool.query(
+      `SELECT amount, note FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='ref@test.local')
+       AND kind = 'referral_bonus' ORDER BY id DESC LIMIT 1`
+    );
+    ok('referral ledger row is 10 XP in Cash', refLedger.rows.length === 1 && Number(refLedger.rows[0].amount) === 10 && refLedger.rows[0].note === 'you got 10 referral tokens');
+    // (b) Withdrawal fees are XP-only figures in every user-visible string.
+    // (The receipt's dollar figure is the withdrawal AMOUNT's value, and
+    // its fee fields are XP numbers — proven end to end in §23.)
+    const home10 = await (await fetch(base + '/')).text();
+    ok('fee strings say 0.2 XP / 15 XP, never dollars', home10.includes('fee 0.2 XP') && home10.includes('a one-time 15 XP fee') && home10.includes('Direct ATM withdrawal carries a 15 XP fee') && home10.includes('Fee: <b>0.2 XP</b>'));
+    const appJs10 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('owner approval message shows the fee in XP', appJs10.includes("fee ' + fmt(r.feeXp) + ' XP") && appJs10.includes('Direct ATM (15 XP fee)'));
+    ok('move-to-Cash message shows the 15 XP fee', appJs10.includes('Moved to Cash. One-time 15 XP fee paid'));
+    // (c) No "10x" attached to any referral / fee / transfer amount.
+    ok('referral bonus displays as flat 10 XP everywhere', home10.includes('<b>10 XP</b> per verified referral') && home10.includes('REFERRAL BONUS <b>10 XP PER VERIFIED REFERRAL</b>') && home10.includes('earns you 10 XP in Cash'));
+    ok('no 10x next to a referral or fee amount (landing HTML)', !/referral[^<]{0,30}10x|10x[^<]{0,30}referral|fee[^<]{0,30}10x|10x[^<]{0,30}fee/i.test(home10));
+    ok('no 10x next to a referral or fee amount (frontend JS)', !/referral[^]{0,30}10x|10x[^]{0,30}referral|fee[^]{0,30}10x|10x[^]{0,30}fee/i.test(appJs10));
+    // (d) Transfers / moves show XP amounts only, never a fiat figure.
+    ok('send and ledger amounts show XP only', appJs10.includes("msg('Sent ' + fmt($('sendAmount').value) + ' XP to '") && appJs10.includes("fmt(x.amount) + ' XP</b></li>'"));
 
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {

@@ -4,23 +4,18 @@
   'use strict';
   const $ = (id) => document.getElementById(id);
   const fmt = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
-  // Price displays are EUR + USDT only on the LANDING — PKR never
-  // appears in a price display (owner rule, 2026-12-06). EUR 2 decimals,
-  // USDT 4. A missing value shows "—", never a fabricated number. The
-  // terminal (logged-in area) keeps the EUR + USDT + BTC triple.
+  // Price displays are EUR + USDT only — PKR never appears in a price
+  // display (owner rule, 2026-12-06). EUR 2 decimals, USDT 4. A missing
+  // value shows "—", never a fabricated number. One format is used for
+  // the landing AND the Trade XP chart label, so the price always reads
+  // the same everywhere on the site.
   const fmtUsdt4 = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(4));
-  const fmtBtc = (n) => (n === null || n === undefined || isNaN(n) ? '—' : Number(n).toFixed(8));
   const fmtEur = (n) => (n === null || n === undefined || isNaN(n) ? '—' : '€' + Number(n).toFixed(2));
-  // The terminal XP price format (triple, logged-in area only):
-  // "€1.23 | 1.3333 USDT | 0.00001481 BTC".
-  function formatXpPrice(xp) {
-    if (!xp) return '—';
-    return fmtEur(xp.xpEur) + ' | ' + fmtUsdt4(xp.xpUsdt) + ' USDT | ' + fmtBtc(xp.xpBtc) + ' BTC';
-  }
-  // The LANDING XP price format (hero pill, stats strip, ticker):
-  // "€1.23 · 1.3333 USDT" — EUR + USDT only, no BTC figure (owner order,
-  // 2026-12-06). Compact "·" separators so the line fits on ONE line,
-  // even on a 360px phone (see the nowrap rules in styles.css).
+  // The XP price format (landing hero pill, stats strip, ticker, and the
+  // Trade XP chart label): "€1.23 · 1.3333 USDT" — EUR + USDT only, no
+  // BTC figure (owner order, 2026-12-06). Compact "·" separators so the
+  // line fits on ONE line, even on a 360px phone (see the nowrap rules
+  // in styles.css).
   function formatXpPriceLanding(xp) {
     if (!xp) return '—';
     return fmtEur(xp.xpEur) + ' · ' + fmtUsdt4(xp.xpUsdt) + ' USDT';
@@ -1020,7 +1015,7 @@
   function updateTradePrices() {
     const xp = state.xp;
     if (!xp) return;
-    $('tXpPrice').textContent = formatXpPrice(xp);
+    $('tXpPrice').textContent = formatXpPriceLanding(xp);
     $('tXpUsd').textContent = xp.xpUsdt ? fmtUsdt4(xp.xpUsdt) + ' USDT' : '—';
     if (state.me) $('tAtm').textContent = fmt(state.me.account.atmXp) + ' XP';
     updatePosPreview();

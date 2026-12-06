@@ -388,6 +388,10 @@ td b { color: var(--ink); }
 }
 .kv:last-child { border-bottom: none; }
 .kv b { color: var(--ink); font-weight: 800; }
+/* The Trade XP chart price label stays on ONE line, never wraps
+   (owner order, 2026-12-06): "€1.23 · 1.3333 USDT" is ~160px at
+   14.5px, so it fits the chart card even on a 360px phone. */
+#tXpPrice { white-space: nowrap; }
 canvas.chart { width: 100%; height: 180px; display: block; background: #07182b; border-radius: 14px; }
 footer { margin-top: 46px; text-align: center; color: var(--muted); font-weight: 700; font-size: 13.5px; line-height: 1.7; }
 

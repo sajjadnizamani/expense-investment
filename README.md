@@ -17,7 +17,7 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   xpPkr = 5 × rates.PKR ≈ 368 PKR, internal only). The site shows only
   the **live numbers** — "1 XP = €1.23 · 1.3333 USDT" on the landing
   (EUR + USDT only, on one line, never PKR, never the formula); the
-  terminal keeps the EUR + USDT + BTC triple. Live price is
+  Trade XP chart label uses the same EUR + USDT pair. Live price is
   fetched from open.er-api.com and cached for 1 hour; if the source is
   unreachable the last saved price is used and flagged stale. The live
   USD/PKR rate (same source, base USD) is also served as `usdPkr`, and
