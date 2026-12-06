@@ -739,10 +739,53 @@
       renderCbPreview();
     }, 2400);
   }
+  // Lucky Wheel demo preview: a FIXED scripted spin cycle (numbers
+  // 7,3,9,1,5,0,8,4,2,6) that rotates the wheel so the pin lands on the
+  // next number every few seconds. It is labelled a demo on the page:
+  // no stake, no XP, no server call — never a real game or a real win.
+  const WHEEL_PREVIEW_SEQ = [7, 3, 9, 1, 5, 0, 8, 4, 2, 6];
+  let wheelPreviewIdx = 0, wheelPreviewAngle = 0, wheelPreviewTimer = null;
+  function renderWheelPreview() {
+    const disc = $('wheelPreviewDisc');
+    const res = $('wheelPreviewResult');
+    if (!disc) return;
+    const n = WHEEL_PREVIEW_SEQ[wheelPreviewIdx];
+    // Rotate forward so number n (base angle n*36) lands at the top.
+    const target = -n * 36;
+    let delta = ((target - wheelPreviewAngle) % 360 + 360) % 360;
+    if (delta === 0) delta = 360; // always visibly spin
+    wheelPreviewAngle += delta;
+    disc.style.transform = 'rotate(' + wheelPreviewAngle + 'deg)';
+    disc.querySelectorAll('.wp-num').forEach((el) => el.classList.toggle('landed', Number(el.dataset.n) === n));
+    if (res) res.textContent = 'Pin landed on ' + n + ' — demo only, no XP involved.';
+  }
+  function startWheelPreview() {
+    const disc = $('wheelPreviewDisc');
+    if (!disc || wheelPreviewTimer) return;
+    // Build the 10 number cells once, placed around the disc.
+    if (!disc.children.length) {
+      for (let i = 0; i <= 9; i++) {
+        const s = document.createElement('span');
+        s.className = 'wp-num';
+        s.dataset.n = i;
+        s.textContent = i;
+        s.style.transform = 'rotate(' + (i * 36) + 'deg) translateY(-78px) rotate(' + (-i * 36) + 'deg)';
+        disc.appendChild(s);
+      }
+    }
+    if (reducedMotion()) { wheelPreviewIdx = 0; renderWheelPreview(); return; }
+    wheelPreviewIdx = 0;
+    renderWheelPreview();
+    wheelPreviewTimer = setInterval(() => {
+      wheelPreviewIdx = (wheelPreviewIdx + 1) % WHEEL_PREVIEW_SEQ.length;
+      renderWheelPreview();
+    }, 3000);
+  }
   function startHeroAnim() {
     drawHeroChart();
     drawTradePreview();
     startCbPreview();
+    startWheelPreview();
     loadMarketCandles(); // live BTC + Gold scene (both symbols)
     const btc = $('heroBtcBtn'), gold = $('heroGoldBtn');
     if (btc) btc.addEventListener('click', () => setHeroAsset('BTCUSDT'));
@@ -768,6 +811,7 @@
   });
   $('openTradeBtn').addEventListener('click', () => show('trading'));
   $('openCbBtn').addEventListener('click', () => show('codebreaker'));
+  $('openWheelBtn').addEventListener('click', () => show('wheel'));
 
   // ---------- auth ----------
   function setLoggedIn(account) {
@@ -775,19 +819,36 @@
     $('loginBox').style.display = 'none';
     $('registerBox').style.display = 'none';
     $('accountChip').style.display = 'block';
+    $('navLogoutBtn').style.display = 'inline-block';
     $('chipName').textContent = account.name;
     $('chipEmail').textContent = account.email + ' • ' + account.referralCode;
     $('authTitle').textContent = 'Your account';
   }
-  function setLoggedOut() {
+  function setLoggedOut(showLogin) {
     state.account = null;
     state.token = null;
     localStorage.removeItem('xp_token');
-    // Landing is register-first: the registration form shows up front.
-    $('loginBox').style.display = 'none';
-    $('registerBox').style.display = 'block';
+    $('navLogoutBtn').style.display = 'none';
     $('accountChip').style.display = 'none';
-    $('authTitle').textContent = 'Register';
+    if (showLogin) {
+      // Logout path: land on the Login form, never the register form.
+      $('loginBox').style.display = 'block';
+      $('registerBox').style.display = 'none';
+      $('authTitle').textContent = 'Login';
+    } else {
+      // Fresh logged-out visitor: the landing is register-first.
+      $('loginBox').style.display = 'none';
+      $('registerBox').style.display = 'block';
+      $('authTitle').textContent = 'Register';
+    }
+  }
+  // One logout path for both buttons (account chip + top nav): end the
+  // server session too (best-effort — the local token is cleared and the
+  // Login form shown even if the call fails).
+  async function doLogout() {
+    try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* best-effort */ }
+    setLoggedOut(true);
+    msg('Logged out.');
   }
 
   $('showRegister').addEventListener('click', (e) => {
@@ -818,7 +879,12 @@
       document.body.removeChild(ta);
     }
   });
-  $('logoutBtn').addEventListener('click', () => { setLoggedOut(); msg('Logged out.'); });
+  $('logoutBtn').addEventListener('click', doLogout);
+  $('navLogoutBtn').addEventListener('click', doLogout);
+  // Dashboard game cards (My Account view): open the real games.
+  $('dashTradeBtn').addEventListener('click', () => show('trading'));
+  $('dashWheelBtn').addEventListener('click', () => show('wheel'));
+  $('dashCbBtn').addEventListener('click', () => show('codebreaker'));
 
   $('loginBtn').addEventListener('click', async () => {
     try {

@@ -47,7 +47,10 @@
       <button data-view="verify">Verify</button>
       <button data-view="notifications" id="notifNavBtn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg> Notifications <span class="bell-count" id="notifCount" style="display:none"></span></button>
     </div>
-    <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
+    <div class="top-actions">
+      <div class="price-pill" id="xpPill"><span class="dot"></span><span id="xpPriceText">XP price…</span></div>
+      <button class="btn ghost" id="navLogoutBtn" type="button" style="display:none">Logout</button>
+    </div>
   </div>
 </nav>
 <div class="wrap">
@@ -154,7 +157,7 @@
     <div class="section-head">
       <p class="kicker">PLAY &amp; TRADE</p>
       <h3>Games — live previews</h3>
-      <p class="muted">Watch the terminal and the Code Breaker play, then log in to play for real XP.</p>
+      <p class="muted">Watch the terminal, the Lucky Wheel and the Code Breaker play, then log in to play for real XP.</p>
     </div>
     <div class="grid" style="margin-top:12px" id="gamePreviews">
       <div class="card">
@@ -172,6 +175,19 @@
         <p class="muted">Watch a demo round play: guess the secret 4-digit code in 8 tries. Demo only — no XP involved, no real game.</p>
         <ul class="list" id="cbPreview" aria-hidden="true"><li class="muted">Loading demo…</li></ul>
         <button class="btn gold" id="openCbBtn" type="button">Play Code Breaker</button>
+        <p class="muted">Preview only — login to play for real XP.</p>
+      </div>
+      <div class="card">
+        <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
+        <h3>Lucky Wheel — preview <span class="badge gold">PREVIEW</span></h3>
+        <p class="muted">Watch the wheel spin in a demo round: the pin lands on a number 0–9. Pick a number and a 10x win is yours — demo only, no XP involved, no real game.</p>
+        <div class="wheel-preview" id="wheelPreview" aria-hidden="true">
+          <div class="wheel-disc" id="wheelPreviewDisc"></div>
+          <div class="wp-hub">10×</div>
+          <div class="wp-pin"></div>
+        </div>
+        <p class="muted" id="wheelPreviewResult">Pin landed on 7 — demo only, no XP involved.</p>
+        <button class="btn gold" id="openWheelBtn" type="button">Play Lucky Wheel</button>
         <p class="muted">Preview only — login to play for real XP.</p>
       </div>
     </div>
@@ -257,6 +273,14 @@
   <!-- MY ACCOUNT -->
   <section class="view" id="view-account">
     <div class="grid">
+      <div class="card" id="dashGames">
+        <div class="ic r"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M12 12l4-4"/></svg></div>
+        <h3>Play games</h3>
+        <p class="muted">Trade XP, spin the Lucky Wheel, crack the Code Breaker — all for real XP.</p>
+        <button class="btn" id="dashTradeBtn" type="button">Trade XP</button>
+        <button class="btn gold" id="dashWheelBtn" type="button">Lucky Wheel</button>
+        <button class="btn gold" id="dashCbBtn" type="button">Code Breaker</button>
+      </div>
       <div class="card">
         <div class="ic g"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg></div>
         <h2>My Account</h2>

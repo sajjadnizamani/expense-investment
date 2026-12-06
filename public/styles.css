@@ -151,6 +151,9 @@ input[type="checkbox"] { width: auto; min-height: 0; padding: 0; }
   box-shadow: 0 6px 14px rgba(10, 33, 56, .25);
   white-space: nowrap;
 }
+/* Price pill + nav Logout sit side by side at the right end of the top bar. */
+.top-actions { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
+#navLogoutBtn { padding: 8px 14px; font-size: 13.5px; white-space: nowrap; }
 /* The live price line must stay on ONE line, never wrap (owner order,
    2026-12-06): "1 XP = 1.3333 USDT" is ~170px at 14px, so it
    fits a 360px phone with room to spare. */
@@ -339,6 +342,40 @@ td b { color: var(--ink); }
 }
 .wheel-result { font-size: 22px; font-weight: 900; text-align: center; padding: 12px; }
 
+/* ---------- lucky wheel preview (front page demo — no XP, no server) ---------- */
+.wheel-preview { position: relative; width: 200px; height: 200px; margin: 14px auto 6px; }
+.wheel-preview .wheel-disc {
+  position: absolute; inset: 0; border-radius: 50%;
+  border: 3px solid var(--gold);
+  background: radial-gradient(circle, #ffffff 0%, #eaf6fb 78%);
+  transition: transform 1.4s cubic-bezier(.3,.7,.3,1);
+}
+.wheel-preview .wp-num {
+  position: absolute; left: 50%; top: 50%;
+  width: 34px; height: 34px; margin: -17px 0 0 -17px;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 16px; font-weight: 800; color: var(--ink);
+  background: #fff; border: 2px solid var(--line); border-radius: 50%;
+}
+.wheel-preview .wp-num.landed {
+  background: linear-gradient(135deg, var(--green), var(--teal));
+  color: #fff; border-color: transparent;
+}
+.wheel-preview .wp-hub {
+  position: absolute; left: 50%; top: 50%;
+  width: 46px; height: 46px; margin: -23px 0 0 -23px;
+  border-radius: 50%; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, var(--gold), var(--gold-d));
+  color: #fff; font-size: 17px; font-weight: 900; z-index: 2;
+}
+.wheel-preview .wp-pin {
+  position: absolute; top: -7px; left: 50%; transform: translateX(-50%);
+  width: 0; height: 0; z-index: 3;
+  border-left: 9px solid transparent; border-right: 9px solid transparent;
+  border-top: 15px solid var(--red);
+}
+#wheelPreviewResult { text-align: center; }
+
 /* ---------- owner-only bits (hidden view) ---------- */
 .otp-card {
   border: 2px solid #ffd75e;
@@ -496,9 +533,10 @@ canvas.hero-chart { width: 100%; height: 200px; display: block; background: #071
   .nav-in { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 8px; padding: 10px 12px; }
   .brand { margin-right: 0; }
   .brand small { display: none; }
-  .navtabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; max-width: 100%; }
+  .navtabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; padding-bottom: 2px; max-width: 100%; /* Fade at the right edge so it is obvious the tab bar scrolls sideways — the game tabs sit mid-list. */ mask-image: linear-gradient(90deg, #000 92%, transparent 100%); -webkit-mask-image: linear-gradient(90deg, #000 92%, transparent 100%); }
   .navtabs::-webkit-scrollbar { display: none; }
   .navtabs button { flex: 0 0 auto; white-space: nowrap; padding: 8px 12px; font-size: 13.5px; }
+  .top-actions { align-self: flex-start; }
   .price-pill { align-self: flex-start; font-size: 13px; padding: 7px 13px; }
   .hero-card { padding: 26px 20px; }
 }

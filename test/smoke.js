@@ -1345,6 +1345,82 @@ async function main() {
     const home12 = await (await fetch(base + '/')).text();
     ok('owner panel has the reset PIN form', home12.includes('id="rpEmail"') && home12.includes('id="rpPin"') && home12.includes('id="rpBtn"') && home12.includes('Reset a member PIN'));
 
+    // 30. Lucky Wheel preview on the front page (owner order 2026-12-06):
+    // the wheel was invisible on the landing — clients could not see it
+    // to play. The PLAY & TRADE section now has three preview cards:
+    // Trade XP, Code Breaker and Lucky Wheel. The wheel preview is a
+    // scripted demo only (no XP, no server call); the real wheel still
+    // needs login + a verified account.
+    const home13 = await (await fetch(base + '/')).text();
+    ok('landing has the Lucky Wheel preview card', home13.includes('id="wheelPreview"') && home13.includes('id="wheelPreviewDisc"') && home13.includes('id="wheelPreviewResult"') && home13.includes('id="openWheelBtn"') && home13.includes('Lucky Wheel — preview') && home13.includes('Play Lucky Wheel') && home13.includes('Demo only — no XP involved') && home13.includes('login to play for real XP'));
+    ok('landing games section now has all three previews', home13.includes('id="gamePreviews"') && home13.includes('id="tradePreviewChart"') && home13.includes('id="cbPreview"') && home13.includes('id="wheelPreview"'));
+    const appJs13 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('wheel preview builds a 0–9 wheel and spins a fixed demo cycle', appJs13.includes('startWheelPreview') && appJs13.includes('WHEEL_PREVIEW_SEQ') && appJs13.includes('for (let i = 0; i <= 9; i++)') && appJs13.includes("Pin landed on ' + n + ' — demo only, no XP involved."));
+    ok('wheel preview never calls the real wheel API', appJs13.split("'/api/wheel'").length - 1 === 1);
+    ok('wheel preview button opens the real wheel view', appJs13.includes("$('openWheelBtn').addEventListener('click', () => show('wheel'))"));
+    const stylesCss13 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('wheel preview styles exist', stylesCss13.includes('.wheel-preview') && stylesCss13.includes('.wp-num') && stylesCss13.includes('.wp-pin') && stylesCss13.includes('.wp-hub'));
+
+    // 31. Games visible INSIDE the real account (owner order 2026-12-06):
+    // after login the member saw no Trade / Wheel / Code Breaker anywhere
+    // — the only paths were the top nav (a hidden-scrollbar sideways strip
+    // on phones, game tabs mid-list) and the landing previews. Root cause:
+    // the My Account dashboard had no game entry points at all, and the
+    // mobile nav gave no cue it scrolls. Fix: a Play games card on the
+    // dashboard + a scroll-fade cue on the mobile nav strip.
+    const home14 = await (await fetch(base + '/')).text();
+    ok('dashboard has the Play games card', home14.includes('id="dashGames"') && home14.includes('id="dashTradeBtn"') && home14.includes('id="dashWheelBtn"') && home14.includes('id="dashCbBtn"') && home14.includes('Play games') && home14.includes('Trade XP') && home14.includes('Lucky Wheel') && home14.includes('Code Breaker'));
+    ok('game views and nav buttons exist', home14.includes('id="view-trading"') && home14.includes('id="view-wheel"') && home14.includes('id="view-codebreaker"') && home14.includes('data-view="trading"') && home14.includes('data-view="wheel"') && home14.includes('data-view="codebreaker"'));
+    const appJs14 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('dashboard game buttons open the real games', appJs14.includes("$('dashTradeBtn').addEventListener('click', () => show('trading'))") && appJs14.includes("$('dashWheelBtn').addEventListener('click', () => show('wheel'))") && appJs14.includes("$('dashCbBtn').addEventListener('click', () => show('codebreaker'))"));
+    const stylesCss14 = fs.readFileSync(path.join(__dirname, '..', 'public', 'styles.css'), 'utf8');
+    ok('mobile nav strip has a scroll-fade cue', stylesCss14.includes('mask-image: linear-gradient(90deg, #000 92%, transparent 100%)'));
+    // Owner verify-now (already existed, untested): an unverified member
+    // is verified by the owner without the email-OTP path.
+    r = await call('POST', '/api/register', { name: 'Verify Test', email: 'verify@test.local', phone: '03000000022', pin: '3333', referralCode: 'EXP-6CV2E3', channel: 'sms' });
+    ok('verify-now test account registered unverified', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/login', { email: 'verify@test.local', pin: '3333' });
+    ok('unverified member can log in', r.status === 200 && !!r.data.token);
+    const verifyToken = r.data.token;
+    r = await call('GET', '/api/me', null, verifyToken);
+    ok('member starts unverified', r.status === 200 && r.data.account.verified === false);
+    r = await call('POST', '/api/owner/verify-now', { email: 'nobody@test.local' }, ownerToken);
+    ok('verify-now for an unknown email is refused', r.status === 400 && r.data.error === 'account_not_found');
+    r = await call('POST', '/api/owner/verify-now', { email: 'verify@test.local' }, ownerToken);
+    ok('owner verifies the account', r.status === 200 && r.data.verified === true);
+    r = await call('GET', '/api/me', null, verifyToken);
+    ok('member is verified after verify-now', r.status === 200 && r.data.account.verified === true);
+
+    // 32. Login/logout (owner order 2026-12-06): Logout was buried in
+    // the account chip and logout landed on the Register form; the
+    // session stayed alive server-side. Fix: a Logout button in the top
+    // nav, logout lands on the Login form, POST /api/logout deletes the
+    // session row.
+    const home15 = await (await fetch(base + '/')).text();
+    ok('top nav has a Logout button', home15.includes('id="navLogoutBtn"') && home15.includes('>Logout</button>'));
+    ok('login form has the register link', home15.includes('id="loginBtn"') && home15.includes('id="showRegister"') && home15.includes('No account yet?'));
+    const appJs15 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok('login shows the nav Logout button', appJs15.includes("$('navLogoutBtn').style.display = 'inline-block';"));
+    ok('logout calls the server and lands on Login', appJs15.includes("await api('/api/logout', { method: 'POST' })") && appJs15.includes('setLoggedOut(true)') && appJs15.includes("$('loginBox').style.display = 'block';") && appJs15.includes("$('registerBox').style.display = 'none';"));
+    ok('both Logout buttons share one logout path', appJs15.includes("$('logoutBtn').addEventListener('click', doLogout);") && appJs15.includes("$('navLogoutBtn').addEventListener('click', doLogout);"));
+    // End-to-end: login -> logout deletes the session -> old token dead
+    // -> login again works.
+    r = await call('POST', '/api/login', { email: 'ali@test.local', pin: '2222' });
+    ok('login works before logout', r.status === 200 && !!r.data.token);
+    const logoutToken = r.data.token;
+    r = await call('POST', '/api/logout', null, logoutToken);
+    ok('server logout succeeds', r.status === 200 && r.data.ok === true);
+    const sessAfter = await pool.query('SELECT COUNT(*) AS n FROM sessions WHERE token = $1', [logoutToken]);
+    ok('server session row is deleted', Number(sessAfter.rows[0].n) === 0);
+    r = await call('GET', '/api/me', null, logoutToken);
+    ok('old token is dead after logout', r.status === 401);
+    r = await call('POST', '/api/logout', null, null);
+    ok('logout without a token is refused', r.status === 401);
+    r = await call('POST', '/api/login', { email: 'ali@test.local', pin: '2222' });
+    ok('login again works after logout', r.status === 200 && !!r.data.token);
+    r = await call('GET', '/api/me', null, r.data.token);
+    ok('new session works after re-login', r.status === 200 && r.data.account.email === 'ali@test.local');
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

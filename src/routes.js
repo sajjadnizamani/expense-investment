@@ -439,6 +439,18 @@ function router() {
     }
   });
 
+  // Logout: delete the member session row so the token stops working.
+  // The client still clears its local token even if this call fails.
+  r.post('/logout', needMember, async (req, res) => {
+    try {
+      await pool.query('DELETE FROM sessions WHERE token = $1', [req.account.token]);
+      res.json({ ok: true });
+    } catch (e) {
+      console.error('logout error', e.message);
+      res.status(500).json({ ok: false, error: 'server_error' });
+    }
+  });
+
   r.get('/me', needMember, async (req, res) => {
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
