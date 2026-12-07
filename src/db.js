@@ -47,64 +47,36 @@ async function runSchema() {
 
 // The root / house account: the FIRST account with no referrer
 // (referred_by_id IS NULL) — the admin's own account (ABC,
-// EXP-6CV2E3). It holds the unissued tokens and is the counterparty
-// for every win, bonus, loss and fee (see topUpSupply). `client` is
-// either the pool or a transaction client — both expose .query.
+// EXP-6CV2E3). It is the counterparty for every win, bonus, loss
+// and fee. `client` is either the pool or a transaction client —
+// both expose .query.
 async function getRootAccount(client) {
   const c = client || getPool();
   return c.query('SELECT id, atm_xp, cash_xp, game_xp FROM accounts WHERE referred_by_id IS NULL ORDER BY id ASC LIMIT 1');
 }
 
-// Fixed supply 10,000 XP (owner order 2026-12-06): total supply =
-// sum of every account's ATM + Cash + open position margins. No XP
-// is ever created — every movement is a transfer between accounts,
-// and the root/house account holds whatever is unissued. One-time,
-// idempotent migration: if the total is BELOW 10,000, credit the
-// root account's ATM with the difference so the total is exactly
-// 10,000. If it is ABOVE 10,000, take NOTHING from members — log a
-// warning and store it in owner_settings ('supply_overage') so the
-// supply card can surface it for the owner to decide. If there is no
-// root account yet (fresh install, before the owner creates it),
-// nothing is credited — the next boot after the root exists tops up.
+// Live supply total (owner order 2026-12-07 — fixed supply ended):
+// total supply = sum of every account's ATM + Cash + Game balance +
+// open position margins. The admin can mint XP at any time (see
+// POST /issue-tokens), so there is no target total anymore — this
+// function only READS the live total and never creates XP. It also
+// clears any stale 'supply_overage' row left over from the old
+// fixed-supply days, so the supply card never shows a bogus warning.
+// Kept (same name/signature) because runSchema calls it on boot and
+// the test suite imports it.
 async function topUpSupply(pool) {
   const p = pool || getPool();
   try {
-    const root = await getRootAccount(p);
-    if (!root.rows.length) return { toppedUp: 0, reason: 'no_root_account' };
     const totals = await p.query(
       `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) + COALESCE(SUM(game_xp),0) AS balances,
               (SELECT COALESCE(SUM(margin_xp),0) FROM positions WHERE status = 'open') AS margins
        FROM accounts`
     );
     const total = round2(num(totals.rows[0].balances) + num(totals.rows[0].margins));
-    if (total < 10000) {
-      const diff = round2(10000 - total);
-      await withTx(async (c) => {
-        const r = await c.query('SELECT atm_xp FROM accounts WHERE id = $1', [root.rows[0].id]);
-        const after = round2(num(r.rows[0].atm_xp) + diff);
-        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [after, root.rows[0].id]);
-        await c.query(
-          `INSERT INTO token_ledger (account_id, kind, amount, wallet, balance_after, note)
-           VALUES ($1,'supply_topup',$2,'atm',$3,$4)`,
-          [root.rows[0].id, diff, after, 'Fixed-supply top-up: total supply set to 10,000 XP']
-        );
-      });
-      await p.query("DELETE FROM owner_settings WHERE key = 'supply_overage'");
-      return { toppedUp: diff, total: 10000 };
-    }
-    if (total > 10000) {
-      console.warn('supply overage: total XP is ' + total + ' (fixed supply 10,000) — nothing taken from members');
-      await p.query(
-        `INSERT INTO owner_settings (key, value) VALUES ('supply_overage', $1)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`,
-        [String(total)]
-      );
-      return { toppedUp: 0, total, overage: total };
-    }
     await p.query("DELETE FROM owner_settings WHERE key = 'supply_overage'");
     return { toppedUp: 0, total };
   } catch (e) {
-    console.error('supply top-up failed', e && e.message);
+    console.error('supply total read failed', e && e.message);
     return { toppedUp: 0, error: String((e && e.message) || e) };
   }
 }
@@ -133,8 +105,8 @@ async function convertGoldHoldings(pool) {
     for (const h of holders.rows) {
       const credit = Math.round(parseFloat(h.gold_grams) * xpPerGram * 100) / 100;
       const newAtm = Math.round((parseFloat(h.atm_xp) + credit) * 100) / 100;
-      // House-funded (fixed supply 10,000 — no minting): the converted
-      // XP comes out of the root/house account's ATM. If there is no
+      // House-funded: the converted XP comes out of the root/house
+      // account's ATM. If there is no
       // root account yet, or the house cannot cover it, the holding is
       // left untouched (never silently zeroed) and converts on a later
       // run once the house is funded.

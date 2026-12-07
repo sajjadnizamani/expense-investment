@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS accounts (
   -- XP the member moved from ATM to play with. Games (Lucky Wheel, Code
   -- Breaker) and trades draw their stake/margin from here ONLY, never
   -- directly from ATM; winnings and trade proceeds return here. Part of
-  -- the fixed 10,000 supply (ATM + Cash + Game + open margins).
+  -- the live total supply (ATM + Cash + Game + open margins).
   gold_grams NUMERIC(18,4) NOT NULL DEFAULT 0, -- legacy gold holdings (converted to XP by the one-time migration in db.js; 0 for new accounts)
   fee_unlocked BOOLEAN NOT NULL DEFAULT FALSE,
   failed_pin_attempts INTEGER NOT NULL DEFAULT 0,

@@ -363,7 +363,7 @@ function router() {
           const ref = await c.query('SELECT * FROM accounts WHERE id = $1', [a.referred_by_id]);
           if (ref.rows.length && ref.rows[0].status === 'active') {
             const refAcc = ref.rows[0];
-            // House-funded (fixed supply 10,000 — no minting): the 10 XP
+            // House-funded: the 10 XP
             // comes out of the root/house account's ATM. If the house
             // cannot cover it, the bonus is skipped and logged — the
             // member is still verified, only the bonus is not paid.
@@ -677,7 +677,7 @@ function router() {
   // member moves XP here first (minimum 10 XP per transfer, no
   // maximum); winnings and trade proceeds return here. Moving back to
   // ATM has no minimum. Both directions are PIN-verified money moves
-  // (same check as ATM -> Cash). Fixed supply: a transfer only moves
+  // (same check as ATM -> Cash). A transfer only moves
   // XP between the member's own wallets — the total never changes.
   // Ledger kinds game_transfer_in / game_transfer_out are neutral.
   r.post('/move-to-game', needMember, async (req, res) => {
@@ -906,7 +906,7 @@ function router() {
   // 'liquidation'. For TP / SL / manual the member gets margin + P/L
   // back into the GAME balance; on liquidation the margin is lost
   // (cross: the available Game balance backing it is lost too).
-  // HOUSE SETTLEMENT (fixed supply 10,000 — no minting): the root/house
+  // HOUSE SETTLEMENT: the root/house
   // account is the counterparty. Wins are paid FROM the house ATM,
   // losses and liquidated margins go TO the house ATM (one
   // 'house_settlement' ledger row on the house account, so its ledger
@@ -1242,7 +1242,7 @@ function router() {
       // Game balance ONLY: the bet comes from the Game balance, never
       // directly from ATM. Below the bet -> transfer first (min 10 XP).
       if (num(a.game_xp) < bet) return bad(res, 400, 'insufficient_game');
-      // House rule (fixed supply): the house must hold the maximum
+      // House rule: the house must hold the maximum
       // payout (bet x 10) BEFORE the spin starts — otherwise the bet
       // is rejected. Wins are paid from the house ATM, lost stakes go
       // to the house ATM (never minted).
@@ -1342,7 +1342,7 @@ function router() {
       // Game balance ONLY: the stake comes from the Game balance, never
       // directly from ATM. Below the stake -> transfer first (min 10 XP).
       if (num(a.game_xp) < stake) return bad(res, 400, 'insufficient_game');
-      // House rule (fixed supply): the house must hold the maximum
+      // House rule: the house must hold the maximum
       // payout (stake x 5, the 1–4 tries tier) BEFORE the game starts
       // — otherwise the stake is rejected. The stake goes to the house
       // ATM at the start; a win is paid out of the house ATM.

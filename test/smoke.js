@@ -102,13 +102,16 @@ async function main() {
       name: 'ABC', email: 'root@test.local', phone: '03000000000', pin: '1111', referralCode: 'EXP-6CV2E3',
     }, ownerToken);
     ok('root account created with EXP-6CV2E3', r.status === 200 && r.data.referralCode === 'EXP-6CV2E3');
-    // Fixed supply 10,000: runSchema ran before the root existed, so the
-    // one-time top-up is applied here (the live site tops up on the
-    // first boot after the root exists).
+    // Live supply (owner order 2026-12-07): boot no longer tops the
+    // supply up — topUpSupply only reads the live total (0 XP here:
+    // the root was just created with an empty ATM). The house is
+    // funded by the admin minting XP to the root account itself.
     const topUp = await topUpSupply(pool);
-    ok('supply top-up credits the house to exactly 10,000 XP', topUp.toppedUp === 10000 && topUp.total === 10000);
+    ok('boot top-up creates nothing (live total is 0 XP)', topUp.toppedUp === 0 && topUp.total === 0);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'root@test.local', amount: 10000, wallet: 'atm', note: 'house seed' }, ownerToken);
+    ok('admin mints 10,000 XP to the house to fund it', r.status === 200 && r.data.balanceAfter === 10000);
     const rootAtm0 = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    ok('root ATM holds the unissued 10,000 XP', Number(rootAtm0.rows[0].atm_xp) === 10000);
+    ok('root ATM holds the minted 10,000 XP', Number(rootAtm0.rows[0].atm_xp) === 10000);
 
     // 4. Registration requires a referral code; bad code rejected.
     r = await call('POST', '/api/register', { name: 'No Ref', email: 'noref@test.local', pin: '2222' });
@@ -201,10 +204,11 @@ async function main() {
     r = await call('POST', '/api/send-tokens', { to: 'EXP-6CV2E3', amount: 5, pin: '2222' }, aliToken);
     ok('send-tokens lands in receiver ATM', r.status === 200 && r.data.receiver === 'ABC');
     const rootAtm = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    // Root ATM = 10000 (top-up) - 10 (Ali referral) - 100 (issue Ali)
-    // - 10 (Sara referral) - 100 (issue Sara) + 15 (Sara move fee)
-    // + 15 (Ali move fee) + 5 (transfer) = 9815.
-    ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 9815);
+    // Root ATM = 10000 (minted seed) - 10 (Ali referral) - 10 (Sara
+    // referral) + 15 (Sara move fee) + 15 (Ali move fee) + 5
+    // (transfer) = 10015. The two issues (Ali 100, Sara 100) are
+    // mints now — they no longer deduct from the house.
+    ok('receiver ATM credited', Number(rootAtm.rows[0].atm_xp) === 10015);
 
     // 10. Withdrawal (two-step: PIN, then member OTP by email, then owner
     // approves in 1 tap). Wallet address ONLY (no JazzCash/Easypaisa/bank),
@@ -248,7 +252,7 @@ async function main() {
     const aliCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='ali@test.local'");
     ok('Cash debited on send (60 - 30)', Number(aliCash.rows[0].cash_xp) === 30);
     const rootAtmAfterWd = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    ok('withdrawn XP credited to root ATM (9815 + 30)', Number(rootAtmAfterWd.rows[0].atm_xp) === 9845);
+    ok('withdrawn XP credited to root ATM (10015 + 30)', Number(rootAtmAfterWd.rows[0].atm_xp) === 10045);
     r = await call('GET', '/api/withdrawals', null, aliToken);
     ok('member sees withdrawal as sent', r.data.withdrawals[0].status === 'sent');
 
@@ -291,7 +295,7 @@ async function main() {
     const saraCash = await pool.query("SELECT cash_xp FROM accounts WHERE email='sara@test.local'");
     ok('Sara Cash debited on send (30 - 30)', Number(saraCash.rows[0].cash_xp) === 0);
     const rootAtmAfterSara = await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'");
-    ok('Sara withdrawal credited to root ATM (9845 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 9875);
+    ok('Sara withdrawal credited to root ATM (10045 + 30)', Number(rootAtmAfterSara.rows[0].atm_xp) === 10075);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     ok('today withdrawals box counts both sends in USD', r.data.todayWithdrawals.sentCount === 2 && Number(r.data.todayWithdrawals.sentXp) === 60 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - 79.48) < 0.01);
     r = await call('DELETE', '/api/payout-accounts/' + saraPaId, null, saraToken);
@@ -1660,13 +1664,14 @@ async function main() {
     // The lookup + transfer UI lives only inside the Owner Panel.
     ok('referral lookup + transfer form live only inside the Owner Panel', home17.indexOf('id="view-owner"') < home17.indexOf('id="owLookupCode"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trFrom"') && home17.indexOf('id="view-owner"') < home17.indexOf('id="trPin"'));
 
-    // 36. Fixed supply 10,000 + the house model + invisibility (owner
-    // orders 2026-12-06). Total supply = every ATM + Cash + Game
-    // balance + open position margins = 10,000 forever. No minting:
-    // every win, bonus, issue and payout comes out of the house ATM,
-    // and every loss, fee and withdrawal returns to it. The member
-    // never learns the owner has access: member-facing entries are
-    // neutral, the full detail lives only in the owner audit log.
+    // 36. Live supply + the house model + invisibility (owner orders
+    // 2026-12-06, minting added 2026-12-07). Total supply = every ATM
+    // + Cash + Game balance + open position margins — LIVE: it grows
+    // by exactly the minted amount whenever the admin issues XP, and
+    // stays put for every other movement (win, bonus, payout, loss,
+    // fee, withdrawal, transfer — all transfers). The member never
+    // learns the owner has access: member-facing entries are neutral,
+    // the full detail lives only in the owner audit log.
     const totalSupply = async () => {
       const t = await pool.query(
         `SELECT COALESCE(SUM(atm_xp),0) + COALESCE(SUM(cash_xp),0) + COALESCE(SUM(game_xp),0) AS b,
@@ -1674,23 +1679,29 @@ async function main() {
       );
       return Math.round((Number(t.rows[0].b) + Number(t.rows[0].m)) * 100) / 100;
     };
+    const base36 = await totalSupply();
+    let expected36 = base36;
     r = await call('GET', '/api/owner/supply', null, ownerToken);
-    ok('supply endpoint: fixed 10,000, actual 10,000, no warning', r.status === 200 && r.data.totalSupply === 10000 && r.data.actual === 10000 && r.data.warning === null && typeof r.data.houseAtm === 'number' && typeof r.data.membersTotal === 'number' && typeof r.data.circulating === 'number');
-    ok('supply splits house vs members consistently', Math.round((r.data.houseAtm + r.data.houseCash + r.data.houseGame + r.data.membersTotal + r.data.openMargins) * 100) / 100 === 10000 && typeof r.data.gameTotal === 'number');
+    ok('supply endpoint: totalSupply is the live total, no warning', r.status === 200 && r.data.totalSupply === r.data.actual && r.data.actual === base36 && r.data.warning === null && typeof r.data.houseAtm === 'number' && typeof r.data.membersTotal === 'number' && typeof r.data.circulating === 'number');
+    ok('supply splits house vs members consistently', Math.round((r.data.houseAtm + r.data.houseCash + r.data.houseGame + r.data.membersTotal + r.data.openMargins) * 100) / 100 === base36 && typeof r.data.gameTotal === 'number');
     r = await call('GET', '/api/owner/supply', null, viewToken);
     ok('supply rejects a member token (403)', r.status === 403 && r.data.error === 'owner_forbidden');
     r = await call('GET', '/api/owner/supply');
     ok('supply without a session is refused (401)', r.status === 401);
-    ok('total supply is exactly 10,000 before the sequence', (await totalSupply()) === 10000);
+    ok('total supply is the live total before the sequence', (await totalSupply()) === base36);
     // Full sequence on a fresh member: issue, referral, wheel win/loss,
     // code breaker win + loss, trade win + loss + liquidation,
-    // withdrawal, transfer, profit distribution — total stays 10,000.
+    // withdrawal, transfer, profit distribution — total grows only by
+    // the minted issue, then stays put (transfers only).
     r = await call('POST', '/api/owner/create-account', { name: 'Supply Test', email: 'supply@test.local', phone: '03000000034', pin: '2222' }, ownerToken);
     ok('supply test account created', r.status === 200 && !!r.data.accountId);
     const supplyCode = (await pool.query("SELECT referral_code FROM accounts WHERE email='supply@test.local'")).rows[0].referral_code;
+    const houseBeforeIssue = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
     r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 100, wallet: 'atm' }, ownerToken);
-    ok('issue from the house (100 XP)', r.status === 200 && r.data.balanceAfter === 100);
-    ok('supply stays 10,000 after issue', (await totalSupply()) === 10000);
+    ok('issue mints 100 XP', r.status === 200 && r.data.balanceAfter === 100);
+    ok('issue does NOT deduct from the house', Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp) === houseBeforeIssue);
+    expected36 += 100;
+    ok('supply grows by exactly the minted 100 XP', (await totalSupply()) === expected36);
     const supplyIssueLed = await pool.query(
       "SELECT note FROM token_ledger WHERE account_id = (SELECT id FROM accounts WHERE email='supply@test.local') AND kind = 'issue' ORDER BY id DESC LIMIT 1"
     );
@@ -1700,7 +1711,7 @@ async function main() {
     const supplyToken = r.data.token;
     r = await call('POST', '/api/move-to-game', { amount: 50, pin: '2222' }, supplyToken);
     ok('supply member moves 50 XP to Game balance first', r.status === 200 && r.data.gameAfter === 50 && r.data.atmAfter === 50);
-    ok('supply stays 10,000 after the Game transfer', (await totalSupply()) === 10000);
+    ok('supply stays put after the Game transfer', (await totalSupply()) === expected36);
     r = await call('POST', '/api/register', { name: 'Supply Ref', email: 'supplyref@test.local', phone: '03000000035', pin: '2222', referralCode: supplyCode, channel: 'sms' });
     ok('supply referral registered', r.status === 200 && !!r.data.accountId);
     const supplyRefCode = (await pool.query(
@@ -1709,13 +1720,13 @@ async function main() {
     )).rows[0].code;
     r = await call('POST', '/api/verify', { email: 'supplyref@test.local', code: supplyRefCode });
     ok('supply referral verified, 10 XP bonus paid from the house', r.status === 200 && r.data.verified === true && r.data.bonus && r.data.bonus.amount === 10);
-    ok('supply stays 10,000 after referral bonus', (await totalSupply()) === 10000);
+    ok('supply stays put after referral bonus', (await totalSupply()) === expected36);
     r = await call('POST', '/api/login', { email: 'supplyref@test.local', pin: '2222' });
     ok('supply referral login works', r.status === 200 && !!r.data.token);
     const supplyRefToken = r.data.token;
     r = await call('POST', '/api/wheel', { pick: 3, bet: 10 }, supplyToken);
     ok('wheel spin settles against the house', r.status === 200 && typeof r.data.won === 'boolean' && typeof r.data.gameAfter === 'number');
-    ok('supply stays 10,000 after a wheel spin', (await totalSupply()) === 10000);
+    ok('supply stays put after a wheel spin', (await totalSupply()) === expected36);
     r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
     ok('code breaker started (house covers the 5x max payout)', r.status === 200 && !!r.data.gameId);
     const supCbLose = r.data.gameId;
@@ -1724,23 +1735,23 @@ async function main() {
       r = await call('POST', '/api/codebreaker/guess', { gameId: supCbLose, guess: '0000' }, supplyToken);
     }
     ok('code breaker loss keeps the stake in the house', r.status === 200 && r.data.status === 'lost');
-    ok('supply stays 10,000 after a code breaker loss', (await totalSupply()) === 10000);
+    ok('supply stays put after a code breaker loss', (await totalSupply()) === expected36);
     r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
     ok('second code breaker started', r.status === 200 && !!r.data.gameId);
     const supCbWin = r.data.gameId;
     await pool.query("UPDATE code_breaker_games SET secret = '5678' WHERE id = $1", [supCbWin]);
     r = await call('POST', '/api/codebreaker/guess', { gameId: supCbWin, guess: '5678' }, supplyToken);
     ok('code breaker win in 1 try pays 5x from the house', r.status === 200 && r.data.status === 'won' && r.data.payout === 50);
-    ok('supply stays 10,000 after a code breaker win', (await totalSupply()) === 10000);
+    ok('supply stays put after a code breaker win', (await totalSupply()) === expected36);
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, supplyToken);
     ok('supply trade LONG opened (margin held in the supply total)', r.status === 200);
-    ok('supply stays 10,000 with an open position', (await totalSupply()) === 10000);
+    ok('supply stays put with an open position', (await totalSupply()) === expected36);
     const supLongId = r.data.positionId;
     await setXpPrice(396);
     r = await call('POST', '/api/positions/close', { positionId: supLongId }, supplyToken);
     ok('supply trade win settles against the house (+9.09 XP)', r.status === 200 && r.data.pnlXp === 9.09 && r.data.creditXp === 19.09);
-    ok('supply stays 10,000 after a trade win', (await totalSupply()) === 10000);
+    ok('supply stays put after a trade win', (await totalSupply()) === expected36);
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 5, marginMode: 'isolated' }, supplyToken);
     ok('supply loss trade opened', r.status === 200);
@@ -1748,7 +1759,7 @@ async function main() {
     await setXpPrice(342);
     r = await call('POST', '/api/positions/close', { positionId: supLossId }, supplyToken);
     ok('supply trade loss settles against the house (-2.63 XP)', r.status === 200 && r.data.pnlXp === -2.63 && r.data.creditXp === 7.37);
-    ok('supply stays 10,000 after a trade loss', (await totalSupply()) === 10000);
+    ok('supply stays put after a trade loss', (await totalSupply()) === expected36);
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, supplyToken);
     ok('supply liquidation trade opened', r.status === 200);
@@ -1757,7 +1768,7 @@ async function main() {
     r = await call('GET', '/api/positions', null, supplyToken);
     const supLiqClosed = r.data.closed.find((p) => p.id === supLiqId);
     ok('supply trade liquidated (margin to the house)', !!supLiqClosed && supLiqClosed.closeReason === 'liquidation' && supLiqClosed.pnlXp === -10);
-    ok('supply stays 10,000 after a liquidation', (await totalSupply()) === 10000);
+    ok('supply stays put after a liquidation', (await totalSupply()) === expected36);
     await setXpPrice(368.21);
     r = await call('POST', '/api/move-to-cash', { amount: 30, pin: '2222' }, supplyToken);
     ok('supply member moves 30 XP to Cash (Cash was 10 from the referral bonus)', r.status === 200 && r.data.cashAfter === 40);
@@ -1775,21 +1786,26 @@ async function main() {
     );
     r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: supWd.rows[0].id }, ownerToken);
     ok('supply withdrawal sent (XP returns to the house)', r.status === 200 && r.data.status === 'sent');
-    ok('supply stays 10,000 after a withdrawal', (await totalSupply()) === 10000);
+    ok('supply stays put after a withdrawal', (await totalSupply()) === expected36);
     r = await call('POST', '/api/send-tokens', { to: 'supplyref@test.local', amount: 5, pin: '2222' }, supplyToken);
     ok('supply member transfer works', r.status === 200 && r.data.receiver === 'Supply Ref');
-    ok('supply stays 10,000 after a transfer', (await totalSupply()) === 10000);
+    ok('supply stays put after a transfer', (await totalSupply()) === expected36);
     r = await call('POST', '/api/owner/distribute-profit', { percentage: 1, basis: 'balance', note: 'supply test' }, ownerToken);
     ok('profit distribution is house-funded', r.status === 200 && r.data.distributedCount > 0 && r.data.totalXp > 0);
-    ok('supply stays EXACTLY 10,000 after the full sequence', (await totalSupply()) === 10000);
+    ok('supply stays put after the full sequence', (await totalSupply()) === expected36);
     r = await call('GET', '/api/owner/supply', null, ownerToken);
-    ok('supply endpoint still reads exactly 10,000', r.status === 200 && r.data.actual === 10000 && r.data.warning === null);
-    // House-insufficiency: drain the house to 5 XP and prove every
-    // house-funded action fails cleanly instead of minting.
+    ok('supply endpoint still reads the live total', r.status === 200 && r.data.actual === expected36 && r.data.totalSupply === expected36 && r.data.warning === null);
+    // House-insufficiency: drain the house to 0 XP. Issue-tokens is
+    // MINTING now, so it still succeeds — but every house-funded
+    // action (wheel, code breaker, referral bonus) still fails or is
+    // skipped cleanly instead of minting.
     const rootAtmSaved = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
-    await pool.query("UPDATE accounts SET atm_xp = 5 WHERE email='root@test.local'");
+    const preDrain = await totalSupply();
+    await pool.query("UPDATE accounts SET atm_xp = 0 WHERE email='root@test.local'");
     r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 100, wallet: 'atm', note: 'drain test' }, ownerToken);
-    ok('issue fails when the house cannot cover it', r.status === 400 && r.data.error === 'house_insufficient');
+    ok('issue still succeeds with the house at 0 XP (minting)', r.status === 200 && r.data.balanceAfter === 100);
+    ok('issue does not touch the drained house', Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp) === 0);
+    ok('supply grows by exactly the minted 100 XP while drained', (await totalSupply()) === Math.round((preDrain - rootAtmSaved + 100) * 100) / 100);
     r = await call('POST', '/api/wheel', { pick: 3, bet: 10 }, supplyToken);
     ok('wheel bet rejected when the house cannot cover the 10x payout', r.status === 400 && r.data.error === 'house_insufficient');
     r = await call('POST', '/api/codebreaker/start', { stake: 10 }, supplyToken);
@@ -1806,15 +1822,17 @@ async function main() {
     const rootCashAfterSkip = Number((await pool.query("SELECT cash_xp FROM accounts WHERE email='root@test.local'")).rows[0].cash_xp);
     ok('no bonus was paid while the house was drained', rootCashAfterSkip === rootCashBeforeSkip);
     await pool.query('UPDATE accounts SET atm_xp = $1 WHERE email = $2', [rootAtmSaved, 'root@test.local']);
-    ok('supply is exactly 10,000 again after restoring the house', (await totalSupply()) === 10000);
+    ok('supply is back to the pre-drain total plus the minted 100 XP', (await totalSupply()) === Math.round((preDrain + 100) * 100) / 100);
+    expected36 = Math.round((preDrain + 100) * 100) / 100;
     // Invisibility: the member sees a neutral entry, the owner audit
     // log carries the full detail, and no member-facing surface ever
     // mentions the owner's access. (The supply member's ATM is empty
     // after the sequence above — games/trades draw from the Game
     // balance and the send spent the last 5 ATM — so top it up first.)
     r = await call('POST', '/api/owner/issue-tokens', { email: 'supply@test.local', amount: 10, wallet: 'atm', note: 'invisibility top-up' }, ownerToken);
-    ok('supply member topped up for the invisibility transfer', r.status === 200 && r.data.balanceAfter === 10);
-    ok('supply stays 10,000 after the top-up', (await totalSupply()) === 10000);
+    ok('supply member topped up for the invisibility transfer', r.status === 200 && r.data.balanceAfter === 110);
+    expected36 += 10;
+    ok('supply grows by the minted 10 XP top-up', (await totalSupply()) === expected36);
     r = await call('POST', '/api/owner/transfer', { fromEmail: 'supply@test.local', toEmail: 'supplyref@test.local', amount: 5, pin: '1234', note: 'invisibility test' }, ownerToken);
     ok('owner transfer for the invisibility check', r.status === 200 && r.data.amount === 5);
     r = await call('GET', '/api/ledger', null, supplyRefToken);
@@ -1872,6 +1890,7 @@ async function main() {
     ok('token-price returns the live gold price (1 oz Gold)', r.status === 200 && r.data.goldUsd === 3800);
     r = await call('POST', '/api/owner/create-account', { name: 'Gold Test', email: 'goldtrade@test.local', phone: '03000000037', pin: '2222' }, ownerToken);
     ok('Gold test account created', r.status === 200 && !!r.data.accountId);
+    const goldBase = await totalSupply();
     r = await call('POST', '/api/owner/issue-tokens', { email: 'goldtrade@test.local', amount: 100, wallet: 'atm', note: 'gold test' }, ownerToken);
     ok('Gold member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/login', { email: 'goldtrade@test.local', pin: '2222' });
@@ -1958,7 +1977,7 @@ async function main() {
     const goldCrossGame = await pool.query("SELECT game_xp FROM accounts WHERE email='goldcross@test.local'");
     ok('Gold cross liquidation wipes the Game balance to 0', Number(goldCrossGame.rows[0].game_xp) === 0);
     // Supply invariant holds after a Gold trade win + loss.
-    ok('supply stays EXACTLY 10,000 after the Gold sequence', (await totalSupply()) === 10000);
+    ok('supply grows only by the minted Gold issues (100 + 30)', (await totalSupply()) === goldBase + 130);
 
     // 38. The games actually DISPLAY under the account (owner order
     // 2026-12-06 — third complaint): the account dashboard embeds live
@@ -2004,6 +2023,7 @@ async function main() {
     // Game balance back to ATM anytime (no minimum).
     r = await call('POST', '/api/owner/create-account', { name: 'Game Test', email: 'game@test.local', phone: '03000000039', pin: '2222' }, ownerToken);
     ok('game test account created', r.status === 200 && !!r.data.accountId);
+    const gameBase = await totalSupply();
     r = await call('POST', '/api/owner/issue-tokens', { email: 'game@test.local', amount: 100, wallet: 'atm', note: 'game test' }, ownerToken);
     ok('game member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/login', { email: 'game@test.local', pin: '2222' });
@@ -2018,7 +2038,7 @@ async function main() {
     ok('transfer below 10 XP fails', r.status === 400 && r.data.error === 'min_10_xp');
     r = await call('POST', '/api/move-to-game', { amount: 10, pin: '2222' }, gameToken);
     ok('transfer of exactly 10 XP succeeds', r.status === 200 && r.data.gameAfter === 10 && r.data.atmAfter === 90);
-    ok('supply stays 10,000 after the Game transfer', (await totalSupply()) === 10000);
+    ok('supply grows only by the minted 100 XP', (await totalSupply()) === gameBase + 100);
     // A game/trade with a Game balance below the stake fails with the
     // clear "transfer first" message.
     r = await call('POST', '/api/wheel', { pick: 1, bet: 20 }, gameToken);
@@ -2065,16 +2085,17 @@ async function main() {
     // Client: the game views show the Game balance + transfer form.
     ok('game views show the Game balance + transfer form', home19.includes('gb-balance') && home19.includes('gb-to-amt') && home19.includes('gb-to-btn') && home19.includes('gb-back-btn') && home19.includes('id="tGame"'));
     ok('account dashboard shows the Game balance row', appJs19.includes('Game balance</span><b>'));
-    ok('supply stays EXACTLY 10,000 after the full Game sequence', (await totalSupply()) === 10000);
+    ok('supply stays put after the full Game sequence', (await totalSupply()) === gameBase + 100);
 
     // 41. Owner can delete any member's account (owner order 2026-12-06).
     // Open positions close at the current price and the full ATM + Cash
-    // + Game balance returns to the house — the 10,000 supply never
+    // + Game balance returns to the house — the total supply never
     // moves. The root can NEVER be deleted. Sessions are invalidated;
     // referred accounts stay intact; the freed email can register again.
     r = await call('POST', '/api/owner/create-account', { name: 'Delete Test', email: 'del@test.local', phone: '03000000040', pin: '2222' }, ownerToken);
     ok('delete test account created', r.status === 200 && !!r.data.accountId);
     const delId = r.data.accountId;
+    const delBase = await totalSupply();
     r = await call('POST', '/api/owner/issue-tokens', { email: 'del@test.local', amount: 100, wallet: 'atm', note: 'delete test' }, ownerToken);
     ok('delete member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/login', { email: 'del@test.local', pin: '2222' });
@@ -2086,7 +2107,7 @@ async function main() {
     await setXpPrice(360);
     r = await call('POST', '/api/positions/open', { direction: 'long', marginXp: 10, leverage: 10, marginMode: 'isolated' }, delToken);
     ok('delete member opens a position (margin 10 from Game)', r.status === 200 && !!r.data.positionId);
-    ok('supply stays 10,000 with the delete member holding XP + a position', (await totalSupply()) === 10000);
+    ok('supply grows only by the minted 100 XP', (await totalSupply()) === delBase + 100);
     // Guards: member token and no session cannot delete.
     r = await call('POST', '/api/owner/delete-account', { accountId: delId }, delToken);
     ok('member token cannot delete (403)', r.status === 403 && r.data.error === 'owner_forbidden');
@@ -2107,7 +2128,7 @@ async function main() {
     // The house pays the +9.09 win and receives the 109.09 back — net +100.
     const rootAtmAfterDel = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
     ok('delete returns the full balances to the house (net +100)', r.data.totalReturned === 109.09 && Math.round((rootAtmAfterDel - rootAtmBeforeDel) * 100) / 100 === 100);
-    ok('supply stays EXACTLY 10,000 after the delete', (await totalSupply()) === 10000);
+    ok('supply stays put after the delete', (await totalSupply()) === delBase + 100);
     const delGone = await pool.query("SELECT id FROM accounts WHERE email = 'del@test.local'");
     ok('deleted account no longer exists', delGone.rows.length === 0);
     const delSess = await pool.query('SELECT COUNT(*) AS n FROM sessions WHERE account_id = $1', [delId]);
@@ -2254,10 +2275,11 @@ async function main() {
     // The member picks the source on the Withdraw page; same rules for
     // both (min 30 XP, 0.2 XP fee, USDT wallet, PIN + OTP + owner
     // approval); the chosen balance is debited, the other is untouched;
-    // the withdrawn XP still credits the root account, so supply stays
-    // exactly 10,000.
+    // the withdrawn XP still credits the root account, so the total
+    // supply never moves.
     r = await call('POST', '/api/owner/create-account', { name: 'Withdraw Game', email: 'wg@test.local', phone: '03000000044', pin: '2222' }, ownerToken);
     ok('game-withdrawal test account created', r.status === 200 && !!r.data.accountId);
+    const wgBase = await totalSupply();
     r = await call('POST', '/api/owner/issue-tokens', { email: 'wg@test.local', amount: 100, wallet: 'atm', note: 'withdraw game test' }, ownerToken);
     ok('game-withdrawal member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
     r = await call('POST', '/api/login', { email: 'wg@test.local', pin: '2222' });
@@ -2300,7 +2322,7 @@ async function main() {
     ok('Game withdrawal credited to root ATM', rootAfterWg === rootBeforeWg + 30);
     r = await call('GET', '/api/withdrawals', null, wgToken);
     ok('member sees the Game source on the sent withdrawal', r.data.withdrawals.some((w) => w.source === 'game' && w.status === 'sent' && Number(w.amount_xp) === 30));
-    ok('supply stays exactly 10,000 after a Game withdrawal', (await totalSupply()) === 10000);
+    ok('supply stays put after a Game withdrawal', (await totalSupply()) === wgBase + 100);
     // Cash still works as before: fund Cash, withdraw, approve.
     r = await call('POST', '/api/owner/issue-tokens', { email: 'wg@test.local', amount: 30, wallet: 'cash', note: 'cash withdraw test' }, ownerToken);
     ok('cash funded for the Cash withdrawal', r.status === 200 && r.data.balanceAfter === 30);
@@ -2319,7 +2341,7 @@ async function main() {
     ok('Cash withdrawal approved and sent', r.status === 200 && r.data.status === 'sent' && r.data.source === 'cash');
     const wgAfterCash = await wgBal();
     ok('Cash withdrawal debited Cash only (Cash 30 - 30, Game 20)', wgAfterCash.cash === 0 && wgAfterCash.game === 20 && wgAfterCash.atm === 50);
-    ok('supply stays exactly 10,000 after a Cash withdrawal', (await totalSupply()) === 10000);
+    ok('supply stays put after a Cash withdrawal', (await totalSupply()) === wgBase + 130);
     r = await call('GET', '/api/owner/overview', null, ownerToken);
     // The USD total moves with the live XP price (later sections set it
     // to 396), so compare it against the stored amounts, not a fixed sum.

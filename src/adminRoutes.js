@@ -185,12 +185,12 @@ function router() {
     }
   });
 
-  // Issue XP to an account. FIXED SUPPLY 10,000 — no minting: the XP
-  // comes out of the root/house account's ATM (the owner's own account),
-  // so issuing is a transfer from the house, not new supply. Fails with
-  // house_insufficient when the house balance cannot cover the amount.
-  // The member's ledger note stays neutral ("XP issued") — the member
-  // sees the credit, never who issued it (see README: invisibility).
+  // Issue XP to an account. MINTING (owner order 2026-12-07): the admin
+  // can generate XP at any time — issuing creates new XP and credits the
+  // member's chosen wallet (ATM or Cash); nothing is deducted from the
+  // house, and the live supply grows by the minted amount. The member's
+  // ledger note stays neutral ("XP issued") — the member sees the
+  // credit, never who issued it (see README: invisibility).
   r.post('/issue-tokens', needOwner, async (req, res) => {
     const amount = Math.floor(num(req.body.amount));
     const wallet = req.body.wallet === 'cash' ? 'cash' : 'atm';
@@ -204,14 +204,9 @@ function router() {
         if (!acc.rows.length) throw Object.assign(new Error('account_not_found'), { code: 'account_not_found' });
         const a = acc.rows[0];
         if (a.status !== 'active') throw Object.assign(new Error('account_not_active'), { code: 'account_not_active' });
-        const root = await getRootAccount(c);
-        if (!root.rows.length || num(root.rows[0].atm_xp) < amount) {
-          throw Object.assign(new Error('house_insufficient'), { code: 'house_insufficient' });
-        }
-        // Deduct from the house, then credit the member. When the
-        // member IS the house account the two legs net to zero.
-        const rootAfter = round2(num(root.rows[0].atm_xp) - amount);
-        await c.query('UPDATE accounts SET atm_xp = $1 WHERE id = $2', [rootAfter, root.rows[0].id]);
+        // Mint: credit the member's wallet. No house deduction — the
+        // house balance is untouched, so issuing works even when the
+        // house holds 0 XP.
         const col = wallet === 'cash' ? 'cash_xp' : 'atm_xp';
         const after = round2(num(a[col]) + amount);
         await c.query(`UPDATE accounts SET ${col} = $1 WHERE id = $2`, [after, a.id]);
@@ -221,7 +216,7 @@ function router() {
       await ownerAction(pool, 'issue_tokens', out.accountId, { email, amount, wallet });
       res.json({ ok: true, ...out });
     } catch (e) {
-      if (e.code === 'account_not_found' || e.code === 'account_not_active' || e.code === 'house_insufficient') return bad(res, 400, e.code);
+      if (e.code === 'account_not_found' || e.code === 'account_not_active') return bad(res, 400, e.code);
       console.error('issue-tokens error', e.message);
       res.status(500).json({ ok: false, error: 'server_error' });
     }
@@ -242,8 +237,8 @@ function router() {
         if (approve) {
           const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [pur.account_id]);
           const a = acc.rows[0];
-          // House-funded (fixed supply): the member paid real money, so
-          // the XP comes out of the house ATM — never minted. Fails when
+          // House-funded: the member paid real money, so the XP comes
+          // out of the house ATM. Fails when
           // the house cannot cover the purchase.
           const root = await getRootAccount(c);
           if (!root.rows.length || num(root.rows[0].atm_xp) < num(pur.amount_xp)) {
@@ -397,8 +392,8 @@ function router() {
         const after = round2(num(a[col]) - amount);
         await c.query(`UPDATE accounts SET ${col} = $1 WHERE id = $2`, [after, a.id]);
         await ledger(c, a.id, 'clawback', -amount, wallet, after, 'XP removed', 'owner', null);
-        // Taken-back XP returns to the house ATM (fixed supply — it must
-        // not vanish). When the target IS the house account the two legs
+        // Taken-back XP returns to the house ATM (it must not vanish).
+        // When the target IS the house account the two legs
         // net to zero.
         const root = await getRootAccount(c);
         if (root.rows.length) {
@@ -438,7 +433,7 @@ function router() {
         const total = round2(investmentBack + Math.max(0, bonusXp || 0));
         const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [ms.account_id]);
         const a = acc.rows[0];
-        // House-funded (fixed supply): the investment back + bonus comes
+        // House-funded: the investment back + bonus comes
         // out of the house ATM. Fails when the house cannot cover it.
         const root = await getRootAccount(c);
         if (!root.rows.length || num(root.rows[0].atm_xp) < total) {
@@ -628,9 +623,9 @@ function router() {
   // member's Game balance receives margin + P/L with the house as
   // counterparty (exactly like a manual close, loss capped at the
   // backing like a liquidation) — then the account's full ATM + Cash +
-  // Game balance returns to the house (root) ATM. The fixed 10,000
-  // supply never changes (the close + the transfer are both pure
-  // transfers). Sessions are invalidated (ON DELETE CASCADE);
+  // Game balance returns to the house (root) ATM. The total supply
+  // never changes (the close + the transfer are both pure transfers).
+  // Sessions are invalidated (ON DELETE CASCADE);
   // referred accounts stay intact (referred_by_id ON DELETE SET NULL);
   // the freed email may be registered again. Audit-logged in
   // owner_actions. The deleted account simply stops existing — login
@@ -738,13 +733,14 @@ function router() {
     }
   });
 
-  // Fixed-supply readout (owner order 2026-12-06): total supply is
-  // FIXED at 10,000 XP = every account's ATM + Cash + Game balance +
-  // open position margins. circulating = what members hold (ATM + Cash
-  // + Game + open margins); the house holds the rest (houseAtm +
-  // houseCash + houseGame).
-  // warning is set whenever the actual total drifts from 10,000 — it
-  // must not, because every movement is a transfer (see README).
+  // Live-supply readout (owner order 2026-12-07 — fixed supply ended):
+  // total supply is LIVE = every account's ATM + Cash + Game balance +
+  // open position margins. The admin can mint XP at any time, so the
+  // total grows when new XP is issued; every other movement is a
+  // transfer. circulating = what members hold (ATM + Cash + Game + open
+  // margins); the house holds its own balances (houseAtm + houseCash +
+  // houseGame). warning is always null — there is no fixed total to
+  // drift from anymore.
   r.get('/supply', needOwner, async (req, res) => {
     try {
       const root = await getRootAccount(pool);
@@ -763,10 +759,9 @@ function router() {
       // counted separately, then added into circulating).
       const membersTotal = round2(num(t.atm) + num(t.cash) + num(t.game) - houseAtm - houseCash - houseGame);
       const openMargins = num(t.margins);
-      const overage = await pool.query("SELECT value FROM owner_settings WHERE key = 'supply_overage'");
       res.json({
         ok: true,
-        totalSupply: 10000,
+        totalSupply: actual,
         actual,
         houseAtm,
         houseCash,
@@ -775,9 +770,7 @@ function router() {
         membersTotal,
         circulating: round2(membersTotal + openMargins),
         openMargins,
-        warning: actual !== 10000
-          ? 'Total XP is ' + actual + ', not 10,000' + (overage.rows.length ? ' (overage recorded: ' + overage.rows[0].value + ')' : ' — the house needs a top-up on the next boot')
-          : null,
+        warning: null,
       });
     } catch (e) {
       console.error('supply error', e.message);
@@ -1019,7 +1012,7 @@ function router() {
   // the member's Cash with a ledger entry kind 'profit_share' naming the
   // period/note — the member's activity shows "Profit +X XP" and nothing
   // about the trading behind it.
-  // HOUSE-FUNDED (fixed supply 10,000 — no minting): every credit comes
+  // HOUSE-FUNDED: every credit comes
   // out of the house ATM. The run is refused up front when the house
   // cannot cover the previewed total; a member is skipped if the house
   // runs out mid-run.

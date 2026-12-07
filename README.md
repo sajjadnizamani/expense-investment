@@ -68,8 +68,8 @@ https://expense-investment.vercel.app (see DEPLOY.md for the steps).
   and every trade (margin ≥ 10 XP), enforced server-side. Below the
   stake/margin the game/trade is refused with "First transfer tokens
   to your game balance — minimum 10 XP". The Game balance is the
-  member's own allocated XP, not new XP — it is part of the fixed
-  10,000 supply (see below).
+  member's own allocated XP, not new XP — it is part of the live
+  total supply (see below).
 - **ATM → Cash:** free when Cash holds ≥ 30 XP **or** the account has
   ≥ 3 verified direct referrals; otherwise a **one-time 15 XP fee**
   unlocks it forever. The fee goes to the root (owner) account's ATM.
@@ -226,32 +226,35 @@ node seed.js --name "ABC" --email you@example.com --pin 1234
 # referral code defaults to EXP-6CV2E3 (override: ROOT_REFERRAL_CODE=...)
 ```
 
-## Fixed supply (10,000 XP) + the house model
+## Live supply + the house model (minting allowed)
 
-Total XP on the site is **fixed at 10,000, forever**. No XP is ever
-created (no minting): every movement is a transfer between accounts.
+Total XP on the site is **live** — the admin can generate (mint) XP
+at any time through `POST /api/owner/issue-tokens`, so the total
+grows whenever new XP is issued. Every other movement is a transfer
+between accounts.
 
 - **Definition:** total supply = Σ(every account's ATM + Cash + Game
   balance) + Σ(open position margins). `GET /api/owner/supply` returns
-  `{ totalSupply: 10000, actual, houseAtm, houseCash, houseGame,
+  `{ totalSupply, actual, houseAtm, houseCash, houseGame,
   gameTotal, membersTotal, circulating, openMargins, warning }`, where
+  `totalSupply` IS the live total (always equal to `actual`) and
   `circulating` is what members hold (ATM + Cash + Game + open margins)
-  and the house holds the rest. The Owner Panel shows the same split on
-  a supply card, with a warning whenever the actual total drifts from
-  10,000 (it must not).
+  and the house holds its own balances. The Owner Panel shows the same
+  split on a supply card. `warning` is always null — there is no fixed
+  total to drift from anymore.
 - **The house:** the root account (first account with no referrer —
-  ABC / EXP-6CV2E3) is the house. It holds the unissued tokens, pays
-  every win/bonus, and collects every loss/fee/withdrawal. The 10,000
-  circulate forever and never run out, because every outflow returns
-  to the house, which re-issues.
-- **Migration (one-time, idempotent, in `runSchema`):** if the total is
-  below 10,000, the house ATM is credited with the difference. If it
-  is above 10,000, NOTHING is taken from members — a warning is logged
-  and stored (`owner_settings` key `supply_overage`) for the supply
-  card, so the owner decides. If no root account exists yet, nothing
-  is credited (the next boot after the root exists tops up).
-- **House-funded, in every flow:** issue-tokens deducts from the house
-  ATM; approved token purchases are paid out of the house ATM;
+  ABC / EXP-6CV2E3) is the house. It pays every win/bonus, and
+  collects every loss/fee/withdrawal. The admin can also mint new XP
+  to any account — including the house itself, to fund payouts — at
+  any time through Issue XP.
+- **Boot (in `runSchema`):** no top-up anymore — `topUpSupply` only
+  reads the live total and clears any stale `supply_overage` row left
+  over from the old fixed-supply days. Nothing is ever created on
+  boot; only the admin's explicit Issue XP creates new XP.
+- **House-funded, in every flow (except issuing):** issue-tokens
+  MINTS new XP — nothing is deducted from the house, so it works
+  even when the house holds 0 XP. Approved token purchases are paid
+  out of the house ATM;
   referral bonus (flat 10 XP Cash) comes from the house ATM; Lucky
   Wheel and Code Breaker stakes go to the house ATM and wins are paid
   from it; trading P/L settles against the house (wins paid from the
@@ -263,7 +266,8 @@ created (no minting): every movement is a transfer between accounts.
   investment back) are paid from the house ATM; clawed-back XP returns
   to the house ATM instead of vanishing; legacy gold holdings convert
   out of the house ATM.
-- **House-insufficiency rules (safe by default, never mint):**
+- **House-insufficiency rules (safe by default — wins are never
+  minted, only Issue XP creates new XP):**
   - *Games (rejected BEFORE they start):* a Lucky Wheel bet is
     rejected (`house_insufficient`) unless the house holds the maximum
     payout (bet × 10); a Code Breaker game is rejected unless the
@@ -275,15 +279,17 @@ created (no minting): every movement is a transfer between accounts.
     TP/SL/liquidation evaluation skips such a position instead of
     failing the whole evaluation. Liquidations always settle (the
     house collects).
-  - *Issue / purchase / profit / milestone:* refused up front with
+  - *Purchase / profit / milestone:* refused up front with
     `house_insufficient` when the house cannot cover the amount.
+    (Issue XP is the exception — it mints, so it never fails for
+    house_insufficient.)
   - *Referral bonus:* skipped and logged when the house cannot cover
     the 10 XP — the member is still verified, only the bonus is not
     paid.
   - *The house account's own trades* settle internally (it is both
     sides): only the staked margin returns to its ATM; the P/L is
-    house money either way. This keeps the total exactly 10,000 even
-    if the house account itself trades.
+    house money either way. This keeps the total unchanged even if
+    the house account itself trades.
 
 ## Audit vs invisibility (admin access)
 
@@ -326,7 +332,7 @@ The client must NOT know the owner also has access to their account:
   403, no session → 401) closes open positions at the current price
   (margin + P/L settles like a manual close, loss capped at the
   backing) and returns the account's full ATM + Cash + Game balance
-  to the house ATM — the 10,000 supply never moves. Sessions are
+  to the house ATM — the total supply never moves. Sessions are
   invalidated, referred accounts stay intact, the freed email can
   register again, and the delete is audit-logged in `owner_actions`
   (name/email/referral + balances returned). The deleted account

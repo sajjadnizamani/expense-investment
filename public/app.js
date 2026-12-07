@@ -1970,12 +1970,12 @@
       $('oCash').textContent = fmt(c.total_cash) + ' XP';
       $('oPendWd').textContent = c.pending_withdrawals;
       $('oPendPur').textContent = c.pending_purchases;
-      // Fixed-supply card: total is 10,000 XP by definition; the card
-      // shows the live split (house vs members vs open margins) and a
-      // warning if the actual total ever drifts.
+      // Live-supply card: the total is the live total from the
+      // endpoint (it grows when new XP is issued); the card
+      // shows the live split (house vs members vs open margins).
       try {
         const s = await api('/api/owner/supply', { owner: true });
-        $('oSupplyTotal').textContent = fmt(s.totalSupply) + ' XP (actual ' + fmt(s.actual) + ')';
+        $('oSupplyTotal').textContent = fmt(s.totalSupply) + ' XP';
         $('oSupplyHouseAtm').textContent = fmt(s.houseAtm) + ' XP';
         $('oSupplyHouseCash').textContent = fmt(s.houseCash) + ' XP';
         $('oSupplyGame').textContent = fmt(s.gameTotal) + ' XP';
@@ -2167,7 +2167,7 @@
       // delete?"), the second really deletes. The root account has no
       // Delete button at all and can never be deleted. Open positions
       // are closed at the current price and the full ATM + Cash + Game
-      // balance returns to the house, so the 10,000 supply never moves.
+      // balance returns to the house, so the total supply never moves.
       document.querySelectorAll('[data-delete-account]').forEach((el) => el.addEventListener('click', async () => {
         if (el.dataset.armed !== '1') {
           el.dataset.armed = '1';
