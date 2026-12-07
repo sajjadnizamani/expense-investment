@@ -2250,6 +2250,86 @@ async function main() {
     const btcReal = r.status === 200 && btcSw.mode === 'candles' && Array.isArray(btcSw.candles) && btcSw.candles.length >= 2 && btcSw.candles[btcSw.candles.length - 1].c > 10000 && (btcSw.candles[btcSw.candles.length - 1].v || 0) > 0;
     ok('BTC candles endpoint returns real BTC data for the market switch', btcReal);
 
+    // 46. Withdraw from Cash OR Game balance (owner order 2026-12-07).
+    // The member picks the source on the Withdraw page; same rules for
+    // both (min 30 XP, 0.2 XP fee, USDT wallet, PIN + OTP + owner
+    // approval); the chosen balance is debited, the other is untouched;
+    // the withdrawn XP still credits the root account, so supply stays
+    // exactly 10,000.
+    r = await call('POST', '/api/owner/create-account', { name: 'Withdraw Game', email: 'wg@test.local', phone: '03000000044', pin: '2222' }, ownerToken);
+    ok('game-withdrawal test account created', r.status === 200 && !!r.data.accountId);
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'wg@test.local', amount: 100, wallet: 'atm', note: 'withdraw game test' }, ownerToken);
+    ok('game-withdrawal member funded with 100 ATM', r.status === 200 && r.data.balanceAfter === 100);
+    r = await call('POST', '/api/login', { email: 'wg@test.local', pin: '2222' });
+    ok('game-withdrawal member login works', r.status === 200 && !!r.data.token);
+    const wgToken = r.data.token;
+    const wgBal = async () => {
+      const g = await pool.query("SELECT atm_xp, cash_xp, game_xp FROM accounts WHERE email='wg@test.local'");
+      return { atm: Number(g.rows[0].atm_xp), cash: Number(g.rows[0].cash_xp), game: Number(g.rows[0].game_xp) };
+    };
+    r = await call('POST', '/api/move-to-game', { amount: 50, pin: '2222' }, wgToken);
+    ok('withdrawal member moves 50 XP to Game balance', r.status === 200 && r.data.gameAfter === 50 && r.data.atmAfter === 50);
+    // Game withdrawal works when Game >= 30 even though Cash is 0.
+    r = await call('POST', '/api/withdraw', { source: 'game', walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, wgToken);
+    ok('withdraw from Game succeeds when Game >= 30 even if Cash is 0', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    // Too much from Game is refused with the Game message.
+    r = await call('POST', '/api/withdraw', { source: 'game', walletAddress: ALI_WALLET, amount: 200, pin: '2222' }, wgToken);
+    ok('withdraw from Game above the Game balance refused', r.status === 400 && r.data.error === 'insufficient_game_balance');
+    // Cash is 0, so a Cash withdrawal is refused with the Cash message.
+    r = await call('POST', '/api/withdraw', { source: 'cash', walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, wgToken);
+    ok('withdraw from Cash with no Cash refused', r.status === 400 && r.data.error === 'insufficient_cash');
+    // An unknown source is refused.
+    r = await call('POST', '/api/withdraw', { source: 'atm', walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, wgToken);
+    ok('withdraw with an unknown source refused', r.status === 400 && r.data.error === 'source_invalid');
+    // Confirm the Game withdrawal OTP, then approve it.
+    const wgCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='wg@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'wg@test.local', code: wgCode }, wgToken);
+    ok('Game withdrawal OTP places it as pending', r.status === 200 && r.data.status === 'pending');
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    const wgInOverview = r.data.pendingWithdrawals.find((w) => w.account_number === ALI_WALLET && Number(w.amount_xp) === 30 && w.status === 'pending');
+    ok('owner panel shows the Game source on the pending request', !!wgInOverview && wgInOverview.source === 'game');
+    const rootBeforeWg = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wgInOverview.id }, ownerToken);
+    ok('Game withdrawal approved and sent', r.status === 200 && r.data.status === 'sent' && r.data.source === 'game' && r.data.feeXp === 0.2 && r.data.netXp === 29.8);
+    const wgAfterGame = await wgBal();
+    ok('Game withdrawal debited Game only (Game 50 - 30, Cash 0, ATM 50)', wgAfterGame.game === 20 && wgAfterGame.cash === 0 && wgAfterGame.atm === 50);
+    const rootAfterWg = Number((await pool.query("SELECT atm_xp FROM accounts WHERE email='root@test.local'")).rows[0].atm_xp);
+    ok('Game withdrawal credited to root ATM', rootAfterWg === rootBeforeWg + 30);
+    r = await call('GET', '/api/withdrawals', null, wgToken);
+    ok('member sees the Game source on the sent withdrawal', r.data.withdrawals.some((w) => w.source === 'game' && w.status === 'sent' && Number(w.amount_xp) === 30));
+    ok('supply stays exactly 10,000 after a Game withdrawal', (await totalSupply()) === 10000);
+    // Cash still works as before: fund Cash, withdraw, approve.
+    r = await call('POST', '/api/owner/issue-tokens', { email: 'wg@test.local', amount: 30, wallet: 'cash', note: 'cash withdraw test' }, ownerToken);
+    ok('cash funded for the Cash withdrawal', r.status === 200 && r.data.balanceAfter === 30);
+    r = await call('POST', '/api/withdraw', { source: 'cash', walletAddress: ALI_WALLET, amount: 30, pin: '2222' }, wgToken);
+    ok('withdraw from Cash still works as before', r.status === 200 && r.data.status === 'awaiting_member_otp');
+    const wgCashCode = (await pool.query(
+      `SELECT code FROM verification_codes WHERE account_id = (SELECT id FROM accounts WHERE email='wg@test.local')
+       AND purpose = 'withdrawal' AND used = FALSE ORDER BY created_at DESC LIMIT 1`
+    )).rows[0].code;
+    r = await call('POST', '/api/withdraw/confirm', { email: 'wg@test.local', code: wgCashCode }, wgToken);
+    ok('Cash withdrawal OTP places it as pending', r.status === 200 && r.data.status === 'pending');
+    const wgCashWd = await pool.query(
+      "SELECT id FROM withdrawals WHERE account_id = (SELECT id FROM accounts WHERE email='wg@test.local') AND source = 'cash' ORDER BY id DESC LIMIT 1"
+    );
+    r = await call('POST', '/api/owner/approve-withdrawal', { withdrawalId: wgCashWd.rows[0].id }, ownerToken);
+    ok('Cash withdrawal approved and sent', r.status === 200 && r.data.status === 'sent' && r.data.source === 'cash');
+    const wgAfterCash = await wgBal();
+    ok('Cash withdrawal debited Cash only (Cash 30 - 30, Game 20)', wgAfterCash.cash === 0 && wgAfterCash.game === 20 && wgAfterCash.atm === 50);
+    ok('supply stays exactly 10,000 after a Cash withdrawal', (await totalSupply()) === 10000);
+    r = await call('GET', '/api/owner/overview', null, ownerToken);
+    // The USD total moves with the live XP price (later sections set it
+    // to 396), so compare it against the stored amounts, not a fixed sum.
+    const todayUsdDb = await pool.query("SELECT COALESCE(SUM(amount_usd),0) AS s FROM withdrawals WHERE status = 'sent'");
+    ok('today withdrawals split by source (Cash 180, Game 30)', Number(r.data.todayWithdrawals.sentCashXp) === 180 && Number(r.data.todayWithdrawals.sentGameXp) === 30 && r.data.todayWithdrawals.sentCount === 7 && Number(r.data.todayWithdrawals.sentXp) === 210 && Math.abs(Number(r.data.todayWithdrawals.sentUsd) - Number(todayUsdDb.rows[0].s)) < 0.01);
+    // The Withdraw page shows both balances + the source picker.
+    ok('withdraw page shows Cash + Game balances and the source picker', home21.includes('id="wdCashBal"') && home21.includes('id="wdGameBal"') && home21.includes('name="wdSource"'));
+    ok('withdraw page sends the chosen source', appJs21.includes("source: (document.querySelector('input[name=\"wdSource\"]:checked')"));
+    ok('withdraw list and owner panel label the source', appJs21.includes("w.source === 'game' ? 'Game' : 'Cash'"));
+
     console.log('\nSMOKE TEST DONE: ' + passed + ' passed, ' + skipped + ' skipped.');
   } finally {
     server.close();

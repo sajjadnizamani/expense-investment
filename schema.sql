@@ -170,6 +170,11 @@ CREATE INDEX IF NOT EXISTS idx_withdrawals_status ON withdrawals(status, request
 -- CREATE: the ALTER fails on a fresh DB if it runs first.
 ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS amount_usd NUMERIC(18,2) NOT NULL DEFAULT 0;
 
+-- Withdrawal source (2026-12-07): a withdrawal comes from Cash or the
+-- Game balance — the member picks the source on the Withdraw page.
+-- Old rows are Cash withdrawals.
+ALTER TABLE withdrawals ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'cash';
+
 CREATE TABLE IF NOT EXISTS trades (
   id SERIAL PRIMARY KEY,
   account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,

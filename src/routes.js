@@ -96,10 +96,14 @@ async function verifiedReferrals(pool, accountId) {
   return r.rows;
 }
 
-async function pendingWithdrawHold(pool, accountId) {
+async function pendingWithdrawHold(pool, accountId, source) {
+  // Holds are per source: a pending Game withdrawal never blocks a
+  // Cash withdrawal (and vice versa) — each source only holds its own.
   const r = await pool.query(
-    "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status IN ('pending','awaiting_member_otp')",
-    [accountId]
+    source
+      ? "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status IN ('pending','awaiting_member_otp') AND source = $2"
+      : "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status IN ('pending','awaiting_member_otp')",
+    source ? [accountId, source] : [accountId]
   );
   return num(r.rows[0].s);
 }
@@ -1446,13 +1450,18 @@ function router() {
     }
   });
 
-  // ---------- withdrawals (Cash only, min 30 XP, two-step: PIN, then
-  // member OTP by email, then the request enters owner approval) ----------
+  // ---------- withdrawals (Cash or Game balance, min 30 XP, two-step:
+  // PIN, then member OTP by email, then the request enters owner
+  // approval). The member picks the source on the Withdraw page; the
+  // chosen balance is checked and debited, the other is untouched. ----------
   // Payout is ONLY to a wallet address (USDT / dollar wallet) at the live
   // dollar rate, with a flat 0.2 XP fee (changed 2026-12-06).
   r.post('/withdraw', needMember, async (req, res) => {
     const amount = Math.floor(num(req.body.amount));
     if (!amount || amount < 30) return bad(res, 400, 'min_30_xp');
+    const sourceRaw = String(req.body.source || 'cash').trim().toLowerCase();
+    if (sourceRaw !== 'cash' && sourceRaw !== 'game') return bad(res, 400, 'source_invalid');
+    const source = sourceRaw;
     try {
       const a = (await pool.query('SELECT * FROM accounts WHERE id = $1', [req.account.id])).rows[0];
       const pinCheck = await checkMoneyPin(pool, req, a);
@@ -1473,16 +1482,20 @@ function router() {
         walletAddress = pa.rows[0].number;
       }
       if (!EVM_ADDR_RE.test(walletAddress)) return bad(res, 400, 'wallet_address_invalid');
-      const hold = await pendingWithdrawHold(pool, a.id);
-      if (num(a.cash_xp) < amount + hold) return bad(res, 400, 'insufficient_cash');
+      // The chosen balance must cover the amount plus other pending holds
+      // from the SAME source — never the other balance, never ATM.
+      const hold = await pendingWithdrawHold(pool, a.id, source);
+      if (source === 'game') {
+        if (num(a.game_xp) < amount + hold) return bad(res, 400, 'insufficient_game_balance');
+      } else if (num(a.cash_xp) < amount + hold) return bad(res, 400, 'insufficient_cash');
       const xp = await getXpPrice(pool);
       const amountPkr = xp.xpPkr ? round2(amount * xp.xpPkr) : 0;
       // No owner approval code any more (removed 2026-12-06): approval is a
       // plain one-click action in the owner panel, so otp_code stays empty.
       const ins = await pool.query(
-        `INSERT INTO withdrawals (account_id, method, account_number, amount_xp, amount_pkr, status, otp_code, otp_expires_at)
-         VALUES ($1,'wallet',$2,$3,$4,'awaiting_member_otp','', NULL) RETURNING id`,
-        [a.id, walletAddress, amount, amountPkr]
+        `INSERT INTO withdrawals (account_id, method, account_number, amount_xp, amount_pkr, status, otp_code, otp_expires_at, source)
+         VALUES ($1,'wallet',$2,$3,$4,'awaiting_member_otp','', NULL, $5) RETURNING id`,
+        [a.id, walletAddress, amount, amountPkr, source]
       );
       // Member OTP (email): the member enters it to place the request.
       // Any previous unused withdrawal OTP for this account is superseded.
@@ -1540,7 +1553,7 @@ function router() {
 
   r.get('/withdrawals', needMember, async (req, res) => {
     const rows = await pool.query(
-      `SELECT id, method, account_number, amount_xp, amount_pkr, status, requested_at, decided_at
+      `SELECT id, method, source, account_number, amount_xp, amount_pkr, status, requested_at, decided_at
        FROM withdrawals WHERE account_id = $1 ORDER BY requested_at DESC LIMIT 50`,
       [req.account.id]
     );

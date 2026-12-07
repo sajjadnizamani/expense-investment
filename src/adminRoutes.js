@@ -75,7 +75,7 @@ function router() {
         // Pending withdrawals: explicit columns — the old owner approval
         // code (otp_code) is never returned any more (removed 2026-12-06).
         pool.query(
-          `SELECT w.id, w.account_id, w.method, w.account_number, w.amount_xp, w.amount_pkr,
+          `SELECT w.id, w.account_id, w.method, w.source, w.account_number, w.amount_xp, w.amount_pkr,
                   w.status, w.requested_at, w.decided_at, a.name, a.email
            FROM withdrawals w JOIN accounts a ON a.id = w.account_id
            WHERE w.status = 'pending' ORDER BY w.requested_at ASC`
@@ -96,6 +96,8 @@ function router() {
           `SELECT
              (SELECT COUNT(*) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_count,
              (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_xp,
+             (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2 AND source = 'cash') AS today_sent_cash_xp,
+             (SELECT COALESCE(SUM(amount_xp),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2 AND source = 'game') AS today_sent_game_xp,
              (SELECT COALESCE(SUM(amount_usd),0) FROM withdrawals WHERE status = 'sent' AND decided_at >= $1 AND decided_at < $2) AS today_sent_usd,
              (SELECT COUNT(*) FROM withdrawals WHERE status = 'pending' AND requested_at >= $1 AND requested_at < $2) AS today_pending_count,
              (SELECT COALESCE(SUM(amount_pkr),0) FROM token_purchases WHERE status = 'approved' AND decided_at >= $1 AND decided_at < $2) AS today_pkr_received`,
@@ -121,6 +123,8 @@ function router() {
         todayWithdrawals: {
           sentCount: Number(today.rows[0].today_sent_count),
           sentXp: num(today.rows[0].today_sent_xp),
+          sentCashXp: num(today.rows[0].today_sent_cash_xp),
+          sentGameXp: num(today.rows[0].today_sent_game_xp),
           sentUsd: num(today.rows[0].today_sent_usd),
           pendingCount: Number(today.rows[0].today_pending_count),
         },
@@ -270,9 +274,10 @@ function router() {
   // deducted from the amount (net XP = amount - 0.2). The full withdrawn
   // amount still credits the root account; the member is paid the USD
   // value of the NET XP. On success the withdrawal is marked Sent, the
-  // member's Cash is debited, and the receipt (method, wallet address,
-  // XP amount, fee, net XP, USD, time) is returned. Direct ATM
-  // withdrawals carry a 15 XP fee, charged here.
+  // member's CHOSEN balance (Cash or Game) is debited, and the receipt
+  // (method, source, wallet address, XP amount, fee, net XP, USD, time)
+  // is returned. Direct ATM withdrawals carry a 15 XP fee, charged here
+  // from the same chosen balance.
   r.post('/approve-withdrawal', needOwner, async (req, res) => {
     const withdrawalId = parseInt(req.body.withdrawalId, 10);
     const directAtm = req.body.directAtm === true; // 15 XP fee route
@@ -287,27 +292,32 @@ function router() {
         if (wd.status !== 'pending') throw Object.assign(new Error('already_decided'), { code: 'already_decided' });
         const acc = await c.query('SELECT * FROM accounts WHERE id = $1', [wd.account_id]);
         const a = acc.rows[0];
-        // Cash must still cover this withdrawal plus other pending holds.
+        // The chosen source (Cash or Game) must still cover this
+        // withdrawal plus other pending holds from the SAME source.
+        const source = wd.source === 'game' ? 'game' : 'cash';
         const hold = await c.query(
-          "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status = 'pending' AND id <> $2",
-          [a.id, withdrawalId]
+          "SELECT COALESCE(SUM(amount_xp),0) AS s FROM withdrawals WHERE account_id = $1 AND status = 'pending' AND id <> $2 AND source = $3",
+          [a.id, withdrawalId, source]
         );
         const directFeeXp = directAtm ? 15 : 0;
-        if (num(a.cash_xp) < num(wd.amount_xp) + num(hold.rows[0].s) + directFeeXp) {
-          throw Object.assign(new Error('insufficient_cash'), { code: 'insufficient_cash' });
+        const sourceBal = source === 'game' ? num(a.game_xp) : num(a.cash_xp);
+        if (sourceBal < num(wd.amount_xp) + num(hold.rows[0].s) + directFeeXp) {
+          throw Object.assign(new Error(source === 'game' ? 'insufficient_game_balance' : 'insufficient_cash'), { code: source === 'game' ? 'insufficient_game_balance' : 'insufficient_cash' });
         }
         // Flat 0.2 XP fee on every withdrawal, deducted from the amount.
         const feeXp = 0.2;
         const netXp = round2(num(wd.amount_xp) - feeXp);
         const amountUsd = (xp.xpPkr && usdPkr) ? round2(netXp * xp.xpPkr / usdPkr) : null;
-        const cashAfter = round2(num(a.cash_xp) - num(wd.amount_xp) - directFeeXp);
-        await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [cashAfter, a.id]);
+        const sourceAfter = round2(sourceBal - num(wd.amount_xp) - directFeeXp);
+        const cashAfter = source === 'game' ? num(a.cash_xp) : sourceAfter;
+        if (source === 'game') await c.query('UPDATE accounts SET game_xp = $1 WHERE id = $2', [sourceAfter, a.id]);
+        else await c.query('UPDATE accounts SET cash_xp = $1 WHERE id = $2', [sourceAfter, a.id]);
         await c.query("UPDATE withdrawals SET status = 'sent', decided_at = now(), amount_usd = $1 WHERE id = $2", [amountUsd === null ? 0 : amountUsd, withdrawalId]);
-        await ledger(c, a.id, 'withdrawal_sent', -num(wd.amount_xp), 'cash', cashAfter,
+        await ledger(c, a.id, 'withdrawal_sent', -num(wd.amount_xp), source, sourceAfter,
           'Withdrawal sent to wallet ' + wd.account_number + (directAtm ? ' (direct ATM, 15 XP fee)' : ''), 'withdrawal', withdrawalId);
-        await ledger(c, a.id, 'withdrawal_fee', -feeXp, 'cash', cashAfter, 'Withdrawal fee (0.2 XP)', 'withdrawal', withdrawalId);
+        await ledger(c, a.id, 'withdrawal_fee', -feeXp, source, sourceAfter, 'Withdrawal fee (0.2 XP)', 'withdrawal', withdrawalId);
         if (directFeeXp) {
-          await ledger(c, a.id, 'withdrawal_fee', -directFeeXp, 'cash', cashAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);
+          await ledger(c, a.id, 'withdrawal_fee', -directFeeXp, source, sourceAfter, 'Direct ATM withdrawal fee', 'withdrawal', withdrawalId);
         }
         // Withdrawn coins go to the root (owner) account's ATM — same
         // wallet as the one-time ATM->Cash fee. This is behind the scenes:
@@ -322,6 +332,7 @@ function router() {
         }
         return {
           method: wd.method,
+          source,
           accountNumber: wd.account_number,
           amountXp: num(wd.amount_xp),
           amountPkr: num(wd.amount_pkr),
@@ -331,6 +342,7 @@ function router() {
           amountUsd,
           sentAt: new Date().toISOString(),
           cashAfter,
+          sourceAfter,
         };
       });
       await ownerAction(pool, 'approve_withdrawal', null, { withdrawalId, ...out });

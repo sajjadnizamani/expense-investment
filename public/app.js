@@ -88,7 +88,7 @@
         insufficient_atm: 'Not enough XP in ATM.',
         insufficient_game: 'First transfer tokens to your game balance — minimum 10 XP.',
         insufficient_game_balance: 'Not enough XP in your Game balance.',
-        insufficient_cash: 'Not enough XP in Cash.',
+        insufficient_cash: 'Not enough XP in your Cash balance.',
         insufficient_xp: 'Not enough XP in total.',
         insufficient_for_fee: 'Not enough XP — the one-time 15 XP fee also applies.',
         recipient_not_found: 'No account with that referral code or email.',
@@ -1875,7 +1875,7 @@
   });
   $('wdBtn').addEventListener('click', async () => {
     try {
-      const body = { amount: $('wdAmount').value, pin: $('wdPin').value };
+      const body = { amount: $('wdAmount').value, pin: $('wdPin').value, source: (document.querySelector('input[name="wdSource"]:checked') || {}).value || 'cash' };
       const savedId = $('wdSaved').value;
       if (savedId) body.payoutAccountId = savedId;
       else {
@@ -1913,9 +1913,14 @@
     if (!state.token) return;
     loadPayoutAccounts();
     try {
+      const me = await api('/api/me');
+      $('wdCashBal').textContent = fmt(me.account.cashXp) + ' XP';
+      $('wdGameBal').textContent = fmt(me.account.gameXp) + ' XP';
+    } catch (e) { /* ignore */ }
+    try {
       const d = await api('/api/withdrawals');
       $('wdList').innerHTML = d.withdrawals.length
-        ? d.withdrawals.map((w) => '<li><span>Wallet • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + (w.status === 'awaiting_member_otp' ? 'pending' : w.status) + '">' + (w.status === 'awaiting_member_otp' ? 'AWAITING CODE' : w.status.toUpperCase()) + '</span></li>').join('')
+        ? d.withdrawals.map((w) => '<li><span>Wallet • ' + (w.source === 'game' ? 'Game' : 'Cash') + ' • ' + fmt(w.amount_xp) + ' XP • ' + esc(w.account_number) + '</span><span class="status ' + (w.status === 'awaiting_member_otp' ? 'pending' : w.status) + '">' + (w.status === 'awaiting_member_otp' ? 'AWAITING CODE' : w.status.toUpperCase()) + '</span></li>').join('')
         : '<li class="muted">No requests yet.</li>';
     } catch (e) { /* ignore */ }
   }
@@ -1980,9 +1985,11 @@
         if (s.warning) { $('oSupplyWarn').textContent = 'Warning: ' + s.warning; $('oSupplyWarn').style.display = 'block'; }
         else { $('oSupplyWarn').style.display = 'none'; }
       } catch (e) { $('oSupplyTotal').textContent = 'Could not load supply.'; }
-      const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentUsd: 0, pendingCount: 0 };
+      const tw = d.todayWithdrawals || { sentCount: 0, sentXp: 0, sentCashXp: 0, sentGameXp: 0, sentUsd: 0, pendingCount: 0 };
       $('oTodaySent').textContent = tw.sentCount;
       $('oTodayXp').textContent = fmt(tw.sentXp) + ' XP';
+      $('oTodayCashXp').textContent = fmt(tw.sentCashXp || 0) + ' XP';
+      $('oTodayGameXp').textContent = fmt(tw.sentGameXp || 0) + ' XP';
       $('oTodayUsd').textContent = '$' + fmt(tw.sentUsd);
       $('oTodayPend').textContent = tw.pendingCount;
       // PKR -> USDT tracker: today's PKR received (approved purchases),
@@ -2043,7 +2050,7 @@
         // The owner pays withdrawals in USDT; show the USDT value of the
         // PKR amount (converted at the live USD rate).
         const wdUsdt = (state.xp && state.xp.usdPkr) ? fmt(w.amount_pkr / state.xp.usdPkr) + ' USDT' : null;
-        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP' + (wdUsdt ? ' (' + wdUsdt + ')' : '') + '</b></div>' +
+        return '<div class="card" style="box-shadow:none;margin-bottom:10px"><div class="kv"><span><b>' + esc(w.name) + '</b> • Wallet • ' + (w.source === 'game' ? 'Game' : 'Cash') + ' • ' + esc(w.account_number) + '</span><b>' + fmt(w.amount_xp) + ' XP' + (wdUsdt ? ' (' + wdUsdt + ')' : '') + '</b></div>' +
           '<div class="btn-row"><button class="btn gold" data-approve-wd="' + w.id + '">Approve &amp; Send — 1 tap</button>' +
           '<button class="btn red" data-reject="' + w.id + '">Reject</button>' +
           '<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" data-direct="' + w.id + '" style="width:auto"> Direct ATM (15 XP fee)</label></div></div>';
